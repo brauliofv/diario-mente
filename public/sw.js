@@ -1,71 +1,80 @@
-const CACHE_NAME = 'neurolog-v3';
-const ASSETS_TO_CACHE = [
+const CACHE_NAME = 'neurolog-v4';
+const PRECACHE_ASSETS = [
   '/',
-  '/index.html',
-  '/css/style.css',
-  '/js/app.js',
-  '/js/constants.js',
-  '/js/driveService.js',
-  '/js/render.js',
-  '/js/store.js',
   '/manifest.json',
   '/icon-192.png',
-  '/icon-512.png'
+  '/icon-512.png',
+  '/brain-b.png'
 ];
 
-// Instalar: Cachear archivos básicos
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      console.log('Caching assets...');
-      return cache.addAll(ASSETS_TO_CACHE);
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        PRECACHE_ASSETS.map((url) => cache.add(url))
+      );
     })
   );
 });
 
-// Activar: Limpiar caches viejas
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keyList) => {
-      return Promise.all(keyList.map((key) => {
-        if (key !== CACHE_NAME) {
-          console.log('Removing old cache:', key);
-          return caches.delete(key);
-        }
-      }));
-    }).then(() => self.clients.claim())
+    caches.keys()
+      .then((keyList) => Promise.all(
+        keyList
+          .filter((key) => key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      ))
+      .then(() => self.clients.claim())
   );
 });
 
-// Interceptar peticiones: Estrategia "Cache First" para assets locales
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
+  const { request } = event;
+  if (request.method !== 'GET') return;
 
-  // Ignorar peticiones a Google APIs (Auth/Drive)
-  if (url.hostname.includes('googleapis.com') || url.hostname.includes('googleusercontent.com') || url.hostname.includes('accounts.google.com')) {
+  const url = new URL(request.url);
+
+  // Ignore external APIs, fonts CDN failures, and Vite dev endpoints
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/@vite') ||
+    url.pathname.startsWith('/node_modules')
+  ) {
     return;
   }
 
-  // Estrategia: Cache First, Fallback to Network
-  event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
+  // Network-first for HTML navigations so updates ship promptly
+  if (request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html')) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((res) => res || caches.match('/')))
+    );
+    return;
+  }
 
-      return fetch(event.request).then((networkResponse) => {
-        // Opcional: Cachear dinámicamente nuevas peticiones del mismo origen
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
-        }
-        return networkResponse;
-      }).catch(() => {
-        // Si falla todo (offline y no en cache), podrías devolver un fallback offline.html
-      });
+  // Cache-first with background refresh for same-origin static/built assets
+  event.respondWith(
+    caches.match(request).then((cached) => {
+      const networkFetch = fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => cached);
+
+      return cached || networkFetch;
     })
   );
 });

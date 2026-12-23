@@ -1,418 +1,1008 @@
 // js/app.js
-
-// 1. IMPORTACIONES CORRECTAS (Vital para que funcione con Vite/NPM)
 import '../css/style.css';
 import { createIcons, icons } from 'lucide';
 import { store } from './store.js';
 import { Render } from './render.js';
-import { AppStep, MEMORY_ITEMS_POOL, TIPS_DB } from './constants.js';
+import { AppStep, TIPS_DB } from './constants.js';
 import { DriveService } from './driveService.js';
+import { getText } from './i18n.js';
+import { enrichHistory, parseBackupContent, serializeJsonBackup, serializeMarkdownBackup } from './backup.js';
+import { VoiceService } from './voiceService.js';
+import {
+    ACTIVATION_POOL,
+    computeWeeklyStats,
+    DEEPEN_PROMPTS,
+    evaluateFreeRecall,
+    findTimeCapsuleEntry,
+    MOOD_OPTIONS
+} from './dynamics.js';
+
+const formatTime = (val) => {
+    const safe = Math.max(0, val);
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${m < 10 ? '0' + m : m}:${s < 10 ? '0' + s : s}`;
+};
+
+const playGentleChime = () => {
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(528, ctx.currentTime);
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.7);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.72);
+    } catch {}
+};
 
 class App {
     constructor() {
+        this.root = document.getElementById('app-root');
+        this.toastRoot = document.getElementById('toast-container');
+        this.modalRoot = document.getElementById('modal-root');
+        this.onboardingTimer = null;
+        this.activeVoiceField = null;
+        this.voiceInterimText = '';
+        this.voiceModalOpen = false;
 
-        this.container = document.getElementById('app-container');
         store.subscribe(this.render.bind(this));
-
-        // 1. Init Store siempre funciona (es local)
         store.init();
 
-        // 2. Drive Service puede fallar offline, lo envolvemos
         try {
-            DriveService.init((success) => console.log("Drive API Loaded:", success));
-        } catch (e) {
-            console.warn("Drive API no disponible offline");
-        }
-
-        // 3. Eventos globales con verificación de existencia
-        const themeBtn = document.getElementById('theme-toggle');
-        if (themeBtn) themeBtn.addEventListener('click', () => store.toggleTheme());
-
-
-        // --- LÓGICA DEL BOTÓN DE DONACIÓN (NUEVO) ---
-        const donateBtn = document.getElementById('donate-btn');
-        const donateModal = document.getElementById('donate-modal');
-        const closeDonate = document.getElementById('close-donate');
-        const donateContent = document.getElementById('donate-content');
-
-        window.addEventListener('online', () => this.updateGlobalStatus());
-        window.addEventListener('offline', () => this.updateGlobalStatus());
-
-        // 4. Render inicial
-        this.render(store.state);
-        this.updateGlobalStatus();
-
-        if (donateBtn && donateModal) {
-            // Abrir
-            donateBtn.addEventListener('click', () => {
-                donateModal.classList.remove('hidden');
-                // Pequeño timeout para permitir la animación de opacidad
-                setTimeout(() => {
-                    donateModal.classList.remove('opacity-0');
-                    donateContent.classList.remove('scale-95');
-                    donateContent.classList.add('scale-100');
-                }, 10);
+            DriveService.init((ok) => {
+                if (ok) console.log('Drive API loaded');
             });
+        } catch {}
 
-            // Función Cerrar
-            const closeModal = () => {
-                donateModal.classList.add('opacity-0');
-                donateContent.classList.remove('scale-100');
-                donateContent.classList.add('scale-95');
-                setTimeout(() => donateModal.classList.add('hidden'), 300);
-            };
-
-            // Cerrar con botón X
-            if (closeDonate) closeDonate.addEventListener('click', closeModal);
-
-            // Cerrar clicando fuera (overlay)
-            donateModal.addEventListener('click', (e) => {
-                if (e.target === donateModal) closeModal();
+        const fileInput = document.getElementById('import-file');
+        if (fileInput) {
+            fileInput.addEventListener('change', (e) => {
+                const file = e.target.files?.[0];
+                if (file) this.importLocalData(file);
+                fileInput.value = '';
             });
         }
 
-
-
-        createIcons({ icons });
-
-        this.injectGuidedFAB();
-    }
-
-    injectGuidedFAB() {
-        const fab = document.createElement('button');
-        fab.id = 'guided-mode-fab';
-        fab.className = 'fixed bottom-6 right-6 z-50 p-4 rounded-full shadow-2xl transition-transform hover:scale-110 bg-indigo-600 text-white hover:bg-indigo-700 active:scale-95 group';
-        fab.title = 'Tu diario a lápiz';
-        fab.innerHTML = '<i data-lucide="pen-tool" class="w-6 h-6"></i>';
-        
-        fab.addEventListener('click', () => {
-             // Si ya estamos en alguna sesión que no es WELCOME, confirmamos salir.
-             if (store.state.currentStep !== AppStep.WELCOME) {
-                 if(confirm("¿Abandonar la sesión actual e iniciar Modo Guiado?")) {
-                     store.startGuidedSession();
-                     this.startTimer(30);
-                     window.scrollTo(0,0);
-                 }
-             } else {
-                 store.startGuidedSession();
-                 this.startTimer(30);
-                 window.scrollTo(0,0);
-             }
+        VoiceService.subscribe((status) => {
+            this.syncVoiceUI(status);
+            if (this.voiceModalOpen) this.renderVoiceModalBody(status);
         });
 
-        document.body.appendChild(fab);
-        import('lucide').then(lucide => lucide.createIcons({ icons: lucide.icons }));
+        window.addEventListener('online', () => this.render(store.state));
+        window.addEventListener('offline', () => this.render(store.state));
+
+        this.render(store.state);
+        this.syncOnboardingAutoPlay(true);
     }
 
-    // Nueva función inteligente de estado
-    updateGlobalStatus() {
-        const el = document.getElementById('status-indicator');
-        const txt = document.getElementById('status-text');
-        const iconContainer = el.querySelector('i') || el; // Fallback por si acaso
-
-        if (!el || !txt) return;
-
-        const isOnline = navigator.onLine;
-        const isSyncing = store.state.isSyncing;
-        // Revisamos si hay alguna entrada en el historial que tenga synced: false
-        const hasPendingData = store.state.history.some(entry => !entry.synced);
-
-        // Limpiar clases de colores anteriores
-        el.className = "fixed top-6 left-6 z-50 flex items-center gap-2 px-3 py-1.5 rounded-full shadow-lg text-xs font-bold border transition-all duration-300 ";
-
-        // Lógica de estados
-        if (!isOnline) {
-            // Caso 1: Sin Internet (Modo Montaña)
-            el.className += "bg-stone-200 border-stone-300 text-stone-500";
-            el.innerHTML = `<i data-lucide="wifi-off" class="w-4 h-4"></i> <span id="status-text">Offline</span>`;
+    // ---------- Onboarding (7.5s story timer with pause/resume) ----------
+    stopOnboardingAutoPlay() {
+        if (this.onboardingTimer) {
+            clearTimeout(this.onboardingTimer);
+            this.onboardingTimer = null;
         }
-        else if (isSyncing) {
-            // Caso 2: Subiendo datos
-            el.className += "bg-blue-50 border-blue-200 text-blue-600";
-            el.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> <span id="status-text">Sincronizando...</span>`;
-        }
-        else if (hasPendingData) {
-            // Caso 3: Con Internet pero hay datos sin guardar en la nube
-            el.className += "bg-amber-50 border-amber-200 text-amber-600";
-            el.innerHTML = `<i data-lucide="cloud-off" class="w-4 h-4"></i> <span id="status-text">Cambios sin subir</span>`;
-        }
-        else {
-            // Caso 4: Todo perfecto y sincronizado
-            el.className += "bg-emerald-50 border-emerald-200 text-emerald-600";
-            el.innerHTML = `<i data-lucide="wifi" class="w-4 h-4"></i> <span id="status-text" class="hidden">Sincronizado</span>`;
-        }
-
-        // Importante: Refrescar iconos tras cambiar el innerHTML
-        import('lucide').then(lucide => lucide.createIcons({ icons: lucide.icons }));
     }
 
-    // Navegación
+    syncOnboardingAutoPlay(resetRemaining = true) {
+        this.stopOnboardingAutoPlay();
+        if (store.state.currentStep !== AppStep.ONBOARDING) return;
+
+        const DURATION = 7500;
+        if (resetRemaining || typeof this.onboardingRemainingMs !== 'number' || this.onboardingRemainingMs <= 0) {
+            this.onboardingRemainingMs = DURATION;
+        }
+        if (store.state.onboardingPaused) return;
+
+        this.onboardingStartedAt = Date.now();
+        this.onboardingTimer = setTimeout(() => {
+            if (store.state.currentStep !== AppStep.ONBOARDING || store.state.onboardingPaused) return;
+            const nextIdx = (store.state.onboardingIndex + 1) % 4;
+            store.setOnboardingIndex(nextIdx);
+            this.syncOnboardingAutoPlay(true);
+        }, this.onboardingRemainingMs);
+    }
+
+    toggleOnboardingPause() {
+        const nowPaused = !store.state.onboardingPaused;
+        store.state.onboardingPaused = nowPaused;
+
+        if (nowPaused) {
+            const elapsed = this.onboardingStartedAt ? Date.now() - this.onboardingStartedAt : 0;
+            this.onboardingRemainingMs = Math.max(250, (this.onboardingRemainingMs || 7500) - elapsed);
+            this.stopOnboardingAutoPlay();
+        } else {
+            this.syncOnboardingAutoPlay(false);
+        }
+
+        const bar = document.getElementById('onboarding-active-bar');
+        if (bar) bar.classList.toggle('story-bar-paused', nowPaused);
+
+        const btn = document.getElementById('onboarding-pause-btn');
+        if (btn) {
+            const t = getText(store.state.language);
+            btn.title = nowPaused ? t.resumeTitle : t.pauseTitle;
+            btn.setAttribute('aria-label', nowPaused ? t.resumeTitle : t.pauseTitle);
+            btn.innerHTML = `<i data-lucide="${nowPaused ? 'play' : 'pause'}" class="w-3.5 h-3.5"></i>`;
+            createIcons({ icons });
+        }
+    }
+
+    chooseLanguage(lang) {
+        store.setLanguage(lang, true);
+        this.syncOnboardingAutoPlay(true);
+    }
+
+    toggleLanguage() {
+        const nextLang = store.state.language === 'es' ? 'en' : 'es';
+        store.setLanguage(nextLang, false);
+        const t = getText(nextLang);
+        this.showToast(t.toastLangSwitched, 'info');
+    }
+
+    openOnboarding() {
+        store.openOnboarding();
+        this.syncOnboardingAutoPlay(true);
+    }
+
+    goOnboardingSlide(idx) {
+        store.setOnboardingIndex(idx);
+        this.syncOnboardingAutoPlay(true);
+    }
+
+    finishOnboarding() {
+        this.stopOnboardingAutoPlay();
+        store.completeOnboarding();
+    }
+
+    // ---------- Theme & Format ----------
+    toggleTheme() {
+        store.toggleTheme();
+    }
+
+    setFormat(format) {
+        store.setSessionFormat(format);
+    }
+
+    // ---------- Navigation ----------
     startSession(mode) {
-        console.log("Iniciando sesión:", mode); // Debug
+        this.stopOnboardingAutoPlay();
         store.startSession(mode);
-        this.startTimer(120);
-        // Forzar scroll arriba en móviles al cambiar de vista
-        window.scrollTo(0, 0);
+        const firstStep = store.getActiveSteps()[0];
+        this.startTimer(firstStep.duration);
     }
 
-    goHome() { store.setStep(AppStep.WELCOME); }
-    goToHistory() { store.setStep(AppStep.HISTORY); }
+    goHome() {
+        VoiceService.cancel();
+        store.clearTimer();
+        store.state.isPaused = false;
+        this.stopOnboardingAutoPlay();
+        this.closeModal();
+        store.setStep(AppStep.WELCOME);
+    }
 
-    // Timer
-    // Reemplaza toda la función startTimer con esto:
+    goToHistory() {
+        VoiceService.cancel();
+        store.clearTimer();
+        store.state.isPaused = false;
+        this.stopOnboardingAutoPlay();
+        this.closeModal();
+        store.setStep(AppStep.HISTORY);
+    }
+
+    requestBack() {
+        const activeSteps = store.getActiveSteps();
+        if (activeSteps.some((s) => s.step === store.state.currentStep)) {
+            this.openConfirmLeave();
+            return;
+        }
+        this.goHome();
+    }
+
+    // ---------- Phase 5 Session Helpers ----------
+    cycleActivation() {
+        const currentId = store.state.activationChallenge?.id;
+        const idx = ACTIVATION_POOL.findIndex((c) => c.id === currentId);
+        const next = ACTIVATION_POOL[(idx + 1) % ACTIVATION_POOL.length];
+        store.setActivationChallenge(next);
+        this.startTimer(30);
+    }
+
+    answerIntentionCheck(val) {
+        store.recordProspectiveCheck(val);
+    }
+
+    saveIntentionFromCompleted() {
+        const t = getText(store.state.language);
+        const input = document.getElementById('tomorrow-intention-input');
+        const val = input ? input.value.trim() : '';
+        if (!val) return;
+        store.saveTomorrowIntention(val);
+        this.showToast(t.intentionSaved, 'success');
+    }
+
+    cycleDeepenPrompt() {
+        store.state.deepenPromptIdx = (store.state.deepenPromptIdx + 1) % DEEPEN_PROMPTS.length;
+        const el = document.getElementById('deepen-text');
+        if (el) {
+            el.innerText = DEEPEN_PROMPTS[store.state.deepenPromptIdx][store.state.language];
+            el.classList.remove('hidden');
+        }
+    }
+
+    setMood(moodId) {
+        store.state.currentEntry.mood = store.state.currentEntry.mood === moodId ? '' : moodId;
+        document.querySelectorAll('button[data-mood-id]').forEach((btn) => {
+            const sel = btn.dataset.moodId === store.state.currentEntry.mood;
+            const dark = store.state.isDarkMode;
+            btn.classList.toggle('scale-105', sel);
+            btn.classList.toggle('border-amber-500', sel);
+            btn.classList.toggle(dark ? 'bg-amber-900/40' : 'bg-amber-100', sel);
+            btn.classList.toggle('opacity-75', !sel);
+        });
+    }
+
+    toggleFavoriteEntry(entryId) {
+        const t = getText(store.state.language);
+        store.toggleFavorite(entryId);
+        this.showToast(t.weeklyFavSaved, 'success');
+    }
+
+    // ---------- Timer ----------
     startTimer(seconds) {
-        if (store.state.timerInterval) clearInterval(store.state.timerInterval);
+        store.clearTimer();
         store.state.timer = seconds;
+        const t = getText(store.state.language);
 
-        const updateVisualTimer = (val) => {
+        const paint = (val) => {
             const el = document.getElementById('timer-display');
-            if (el) {
-                const m = Math.floor(val / 60);
-                const s = val % 60;
-                el.innerText = `${m}:${s < 10 ? '0' + s : s}`;
-                el.classList.toggle('text-red-500', val < 10);
-                el.classList.toggle('animate-pulse', val < 10);
+            if (!el) return;
+            if (val > 0) {
+                el.innerText = formatTime(val);
+                el.classList.toggle('text-red-500', val <= 10);
+                el.classList.toggle('animate-pulse', val <= 10);
+            } else {
+                el.innerText = t.timeUp;
+                el.classList.remove('text-red-500');
+                el.classList.add('text-amber-500', 'animate-pulse');
             }
         };
 
-        updateVisualTimer(seconds);
+        paint(seconds);
+        if (seconds <= 0) return;
 
         store.state.timerInterval = setInterval(() => {
             if (store.state.isPaused) return;
-
             store.state.timer--;
-            
-            if (store.state.timer > 0) {
-                updateVisualTimer(store.state.timer);
-            } else {
-                clearInterval(store.state.timerInterval);
-                const el = document.getElementById('timer-display');
-                if (el) {
-                    el.innerText = "¡Tiempo cumplido!";
-                    el.classList.remove('text-red-500', 'text-4xl');
-                    el.classList.add('text-stone-400', 'animate-pulse', 'text-xl', 'italic');
+            paint(store.state.timer);
+
+            if (store.state.timer <= 0) {
+                store.clearTimer();
+                if (store.state.sessionFormat === 'PAPER') {
+                    playGentleChime();
+                    if (navigator.vibrate) {
+                        try { navigator.vibrate([120, 80, 120]); } catch {}
+                    }
                 }
             }
         }, 1000);
     }
 
-    togglePause() { store.setState({ isPaused: !store.state.isPaused }); }
+    togglePause() {
+        if (!store.state.isPaused && (VoiceService.isRecording || VoiceService.isTranscribing)) {
+            VoiceService.stop();
+        }
+        store.state.isPaused = !store.state.isPaused;
+        const paused = store.state.isPaused;
+        const t = getText(store.state.language);
+
+        const textarea = document.getElementById('step-textarea');
+        if (textarea) {
+            textarea.disabled = paused;
+            textarea.classList.toggle('blur-paused', paused);
+            textarea.classList.toggle('pointer-events-none', paused);
+            if (!paused) textarea.focus();
+        }
+
+        const promptText = document.getElementById('prompt-text');
+        if (promptText) promptText.classList.toggle('blur-paused', paused);
+
+        const overlay = document.getElementById('pause-overlay');
+        if (overlay) {
+            overlay.classList.toggle('hidden', !paused);
+            overlay.classList.toggle('flex', paused);
+        }
+
+        const btn = document.getElementById('pause-btn');
+        if (btn) {
+            btn.title = paused ? t.resumeTitle : t.pauseTitle;
+            btn.innerHTML = `<i data-lucide="${paused ? 'play' : 'pause'}" class="w-5 h-5"></i>`;
+            createIcons({ icons });
+        }
+    }
 
     updateField(field, value) {
         store.state.currentEntry[field] = value;
     }
 
     nextStep() {
-        const current = store.state.currentStep;
+        VoiceService.cancel();
+        this.voiceInterimText = '';
+        store.state.isPaused = false;
+        const activeSteps = store.getActiveSteps();
+        const idx = activeSteps.findIndex((s) => s.step === store.state.currentStep);
+        if (idx === -1) return;
 
-        if (store.state.isGuidedMode) {
-            if (current === AppStep.GUIDED_COGNITIVE_ACTIVATION) {
-                store.setStep(AppStep.MEMORY_ENCODING);
-                this.startTimer(30);
-                window.scrollTo(0, 0);
-                return;
-            } else if (current === AppStep.MEMORY_ENCODING) {
-                store.setStep(AppStep.GUIDED_QUESTION);
-                this.startTimer(60);
-                window.scrollTo(0, 0);
-                return;
-            } else if (current === AppStep.GUIDED_QUESTION) {
-                if (store.state.guidedCurrentQuestionIndex < store.state.guidedSessionQuestions.length - 1) {
-                    store.setState({ guidedCurrentQuestionIndex: store.state.guidedCurrentQuestionIndex + 1 });
-                    this.startTimer(60);
-                    window.scrollTo(0, 0);
-                } else {
-                    store.finishGuidedSession();
-                }
-                return;
-            }
-        }
-
-        let next = AppStep.WELCOME;
-        let time = 120;
-
-        const steps = [
-            AppStep.MORNING_RECALL, AppStep.MID_MORNING_RECALL, AppStep.MEMORY_ENCODING,
-            AppStep.AFTERNOON_RECALL, AppStep.MID_AFTERNOON_RECALL, AppStep.SPATIAL_RECALL,
-            AppStep.ANECDOTE, AppStep.MEMORY_RETRIEVAL, AppStep.ANALYSIS, AppStep.COMPLETED
-        ];
-
-        const idx = steps.indexOf(current);
-        if (idx !== -1 && idx < steps.length - 1) next = steps[idx + 1];
-
-        if (next === AppStep.MEMORY_ENCODING) time = 30;
-        if (next === AppStep.MEMORY_RETRIEVAL) time = 0;
-        if (next === AppStep.ANALYSIS) {
+        if (idx >= activeSteps.length - 1) {
             this.analyzeAndFinish();
             return;
         }
 
-        store.setStep(next);
-        if (time > 0) this.startTimer(time);
-        else clearInterval(store.state.timerInterval);
-        window.scrollTo(0, 0);
+        const nextMeta = activeSteps[idx + 1];
+        const duration = nextMeta.step === AppStep.MEMORY_ENCODING
+            ? store.state.adaptiveConfig.encodingSeconds
+            : nextMeta.duration;
+
+        if (nextMeta.step === AppStep.MEMORY_RETRIEVAL) {
+            store.state.retrievalPhase = 'free';
+        }
+
+        store.setStep(nextMeta.step);
+        if (duration > 0) this.startTimer(duration);
+        else store.clearTimer();
     }
 
+    // ---------- Retrieval Phases: Free -> Grid -> Order ----------
+    updateFreeRecall(val) {
+        store.state.currentEntry.freeRecallText = val;
+    }
+
+    advanceRetrievalPhase(phase) {
+        if (phase === 'grid') {
+            const evalRes = evaluateFreeRecall(
+                store.state.currentEntry.freeRecallText,
+                store.state.targetItems,
+                store.state.language
+            );
+            store.state.currentEntry.freeRecallHits = evalRes.hits;
+            store.state.retrievalPhase = 'grid';
+            store.notify();
+            return;
+        }
+        if (phase === 'order') {
+            store.state.retrievalPhase = 'order';
+            store.notify();
+        }
+    }
+
+    answerOrderQuestion(itemId) {
+        const oq = store.state.orderQuestion;
+        if (!oq || oq.answered !== null) return;
+        oq.answered = itemId === oq.correctId;
+        store.state.currentEntry.orderCorrect = oq.answered;
+        store.notify();
+    }
+
+    toggleMemoryItem(id) {
+        const selected = store.state.selectedItems;
+        const existingIdx = selected.indexOf(id);
+        const nowSelected = existingIdx === -1;
+
+        if (nowSelected) selected.push(id);
+        else selected.splice(existingIdx, 1);
+
+        const btn = document.querySelector(`button[data-item-id="${id}"]`);
+        if (btn) {
+            const isDark = store.state.isDarkMode;
+            const selClasses = isDark
+                ? ['bg-sky-600', 'border-sky-400', 'text-white', 'ring-2', 'ring-sky-400/50']
+                : ['bg-stone-800', 'border-stone-800', 'text-white', 'ring-2', 'ring-amber-400/60'];
+            const unselClasses = isDark
+                ? ['bg-stone-900', 'border-stone-800', 'text-stone-100', 'hover:border-amber-400']
+                : ['bg-white', 'border-stone-200/90', 'text-stone-800', 'hover:border-amber-400'];
+
+            btn.classList.remove(...(nowSelected ? unselClasses : selClasses));
+            btn.classList.add(...(nowSelected ? selClasses : unselClasses));
+        }
+
+        const countEl = document.getElementById('retrieval-count');
+        if (countEl) {
+            const t = getText(store.state.language);
+            countEl.innerText = t.retrieveSubCount(selected.length, store.state.targetItems.length);
+        }
+    }
+
+    async analyzeAndFinish() {
+        store.clearTimer();
+        store.state.isPaused = false;
+        store.setStep(AppStep.ANALYSIS);
+
+        const targetIds = store.state.targetItems.map((i) => i.id);
+        const maxScore = Math.max(1, targetIds.length);
+        const selected = store.state.selectedItems;
+        const correct = selected.filter((id) => targetIds.includes(id)).length;
+        const wrong = selected.length - correct;
+        const score = Math.max(0, correct - wrong);
+
+        await new Promise((r) => setTimeout(r, 750));
+
+        const t = getText(store.state.language);
+        const ratio = score / maxScore;
+        const pool = ratio >= 0.6
+            ? (store.state.sessionMode === 'MORNING' ? TIPS_DB.MORNING : TIPS_DB.EVENING)
+            : TIPS_DB.RECOVERY;
+        const tip = pool[Math.floor(Math.random() * pool.length)];
+        const tipTitle = tip.title[store.state.language];
+        const tipDesc = tip.desc[store.state.language];
+        const feedback = t.feedbackTemplate(score, tipTitle, tipDesc, maxScore);
+
+        store.saveSession(feedback, score, maxScore, tipTitle, tipDesc);
+        store.setStep(AppStep.COMPLETED);
+    }
+
+    // ---------- Calendar ----------
     calendarNav(dir) {
         if (dir === 1) store.nextMonth();
         else store.prevMonth();
     }
-    handleDateSelect(dateStr) { store.selectDate(dateStr); }
 
+    handleDateSelect(dateStr) {
+        store.selectDate(dateStr);
+    }
+
+    // ---------- Drive Sync & Dual Backup ----------
     async handleDriveSync() {
-        if (!navigator.onLine) { alert("Sin conexión"); return; }
+        const t = getText(store.state.language);
+        this.closeModal();
+        if (!navigator.onLine) {
+            this.showToast(t.toastOffline, 'warning');
+            return;
+        }
         store.setState({ isSyncing: true });
         try {
             await DriveService.signIn();
-            const newData = await DriveService.sync(store.state.history);
-            store.updateHistory(newData);
-            alert("Sincronización completada");
+            const merged = await DriveService.sync(enrichHistory(store.state.history));
+            store.updateHistory(enrichHistory(merged));
+            this.showToast(t.toastSyncOk, 'success');
         } catch (e) {
             console.error(e);
-            alert("Error al sincronizar o login cancelado.");
+            this.showToast(t.toastSyncErr, 'error');
         } finally {
             store.setState({ isSyncing: false });
         }
     }
 
-    toggleMemoryItem(id) {
-        const s = store.state.selectedItems;
-        const idx = s.indexOf(id);
-        if (idx > -1) s.splice(idx, 1);
-        else s.push(id);
-        store.setState({ selectedItems: [...s] });
-    }
-
-    async analyzeAndFinish() {
-        store.setStep(AppStep.ANALYSIS);
-
-        const target = store.state.targetItems.map(i => i.id);
-        const selected = store.state.selectedItems;
-        const correct = selected.filter(id => target.includes(id)).length;
-        const wrong = selected.length - correct;
-        const score = Math.max(0, correct - wrong);
-
-        await new Promise(r => setTimeout(r, 1500));
-
-        const pool = score >= 3
-            ? (store.state.sessionMode === 'MORNING' ? TIPS_DB.MORNING : TIPS_DB.EVENING)
-            : TIPS_DB.RECOVERY;
-        const tip = pool[Math.floor(Math.random() * pool.length)];
-        const feedback = `Puntuación: ${score}/5. Consejo para mañana: ${tip}.`;
-
-        store.saveSession(feedback, score);
-        store.setStep(AppStep.COMPLETED);
-    }
-
-
-
-    // 5. FUNCIONES DE IMPORTAR / EXPORTAR
-    exportLocalData() {
-        const dataStr = JSON.stringify(store.state.history, null, 2);
-        const blob = new Blob([dataStr], { type: "application/json" });
+    _downloadFile(content, filename, mimeType) {
+        const blob = new Blob([content], { type: mimeType });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
-        link.download = `neurolog-backup-${new Date().toISOString().split('T')[0]}.json`;
+        link.download = filename;
         link.href = url;
         link.click();
         URL.revokeObjectURL(url);
     }
 
+    exportLocalData() {
+        const t = getText(store.state.language);
+        this.closeModal();
+        const dataStr = serializeJsonBackup(store.state.history);
+        const dateTag = new Date().toISOString().split('T')[0];
+        this._downloadFile(dataStr, `neurolog-backup-${dateTag}.json`, 'application/json');
+        this.showToast(t.toastExportOk, 'success');
+    }
+
+    exportMarkdownData() {
+        const t = getText(store.state.language);
+        this.closeModal();
+        const mdStr = serializeMarkdownBackup(store.state.history, store.state.language);
+        const dateTag = new Date().toISOString().split('T')[0];
+        this._downloadFile(mdStr, `neurolog-journal-${dateTag}.md`, 'text/markdown;charset=utf-8');
+        this.showToast(t.toastExportMdOk, 'success');
+    }
+
+    triggerImport() {
+        this.closeModal();
+        const fileInput = document.getElementById('import-file');
+        if (fileInput) fileInput.click();
+    }
+
     importLocalData(file) {
-        if (!file) return;
+        const t = getText(store.state.language);
         const reader = new FileReader();
         reader.onload = (e) => {
             try {
-                const parsed = JSON.parse(e.target.result);
-                if (Array.isArray(parsed)) {
-                    // Mezclar con lo existente
-                    const currentMap = new Map(store.state.history.map(i => [i.id, i]));
-                    let added = 0;
-                    parsed.forEach(item => {
-                        if (!currentMap.has(item.id)) {
-                            currentMap.set(item.id, item);
-                            added++;
-                        }
-                    });
-                    const merged = Array.from(currentMap.values()).sort((a, b) => b.timestamp - a.timestamp);
-
-                    store.updateHistory(merged);
-                    alert(`Se importaron ${added} entradas correctamente.`);
-                } else {
-                    alert("El formato del archivo no es válido.");
-                }
+                const parsed = parseBackupContent(e.target.result, file.name);
+                const currentMap = new Map(store.state.history.map((i) => [i.id, i]));
+                let added = 0;
+                parsed.forEach((item) => {
+                    if (item && item.id && !currentMap.has(item.id)) {
+                        currentMap.set(item.id, item);
+                        added++;
+                    }
+                });
+                const merged = Array.from(currentMap.values()).sort((a, b) => b.timestamp - a.timestamp);
+                store.updateHistory(merged);
+                this.showToast(t.toastImportOk(added), 'success');
             } catch (err) {
                 console.error(err);
-                alert("Error al leer el archivo.");
+                this.showToast(err?.message === 'INVALID_BACKUP' ? t.toastImportInvalid : t.toastImportErr, 'error');
             }
         };
         reader.readAsText(file);
     }
 
+    // ---------- Offline Voice Dictation ----------
+    async toggleDictation(fieldName) {
+        const t = getText(store.state.language);
+        if (store.state.isPaused) return;
 
-
-
-
-    render(state) {
-        let html = '';
-        const step = state.currentStep;
-
-        if (step === AppStep.WELCOME) html = Render.welcome(state);
-        else if (step === AppStep.GUIDED_COGNITIVE_ACTIVATION) html = Render.guidedCognitive(state);
-        else if (step === AppStep.GUIDED_QUESTION) html = Render.guidedQuestion(state);
-        else if (step === AppStep.MEMORY_ENCODING) html = Render.encoding(state);
-        else if (step === AppStep.MEMORY_RETRIEVAL) {
-            html = Render.retrieval(state);
-            setTimeout(() => this.renderRetrievalGrid(), 0);
+        if (VoiceService.isRecording) {
+            VoiceService.stop();
+            return;
         }
-        else if (step === AppStep.HISTORY) html = Render.history(state);
-        else if (step === AppStep.ANALYSIS) html = Render.analysis();
-        else if (step === AppStep.COMPLETED) html = Render.completed(state);
-        else html = Render.stepForm(state);
+        if (VoiceService.isTranscribing) return;
 
-        this.container.innerHTML = html;
-        let shouldHideFab = false;
-        if (step === AppStep.GUIDED_COGNITIVE_ACTIVATION || step === AppStep.GUIDED_QUESTION || (state.isGuidedMode && step === AppStep.MEMORY_ENCODING)) {
-            shouldHideFab = true;
-        }
-        const fab = document.getElementById('guided-mode-fab');
-        if (fab) {
-            fab.style.display = shouldHideFab ? 'none' : 'block';
+        this.activeVoiceField = fieldName;
+        this.voiceInterimText = '';
+
+        await VoiceService.start({
+            lang: store.state.language,
+            onTranscript: (text, isFinal) => {
+                if (!text) return;
+                if (isFinal) {
+                    const prev = (store.state.currentEntry[fieldName] || '').trimEnd();
+                    const updated = prev ? `${prev} ${text}` : text;
+                    store.state.currentEntry[fieldName] = updated;
+                    this.voiceInterimText = '';
+                    const textarea = document.getElementById('step-textarea');
+                    if (textarea) {
+                        textarea.value = updated;
+                        textarea.scrollTop = textarea.scrollHeight;
+                    }
+                } else {
+                    this.voiceInterimText = text;
+                }
+                this.syncVoiceUI(VoiceService.getStatus());
+            },
+            onError: (code) => {
+                this.voiceInterimText = '';
+                this.syncVoiceUI(VoiceService.getStatus());
+                if (code === 'MIC_DENIED') this.showToast(t.voiceToastMicDenied, 'error');
+                else if (code === 'OFFLINE_NATIVE_UNAVAILABLE') {
+                    this.showToast(t.voiceToastOfflineNative, 'warning');
+                    this.openVoiceModal();
+                } else if (code === 'NEED_WHISPER_DOWNLOAD') {
+                    this.showToast(t.voiceToastNeedWhisper, 'warning');
+                    this.openVoiceModal();
+                } else if (code === 'UNSUPPORTED') this.showToast(t.voiceToastUnsupported, 'warning');
+                else if (code === 'NO_SPEECH') this.showToast(t.voiceToastNoSpeech, 'info');
+                else this.showToast(t.voiceToastError, 'error');
+            }
+        });
+    }
+
+    syncVoiceUI(status) {
+        const t = getText(store.state.language);
+        const btn = document.getElementById('voice-btn');
+        const bar = document.getElementById('voice-status-bar');
+        const dark = store.state.isDarkMode;
+
+        if (btn) {
+            btn.className = 'p-3.5 rounded-xl border shadow-sm active:scale-95 transition-all shrink-0 ';
+            if (status.isRecording) {
+                btn.className += 'bg-rose-600 border-rose-500 text-white animate-pulse';
+                btn.title = t.voiceStop;
+                btn.innerHTML = '<i data-lucide="square" class="w-5 h-5 fill-white"></i>';
+            } else if (status.isTranscribing) {
+                btn.className += 'bg-sky-600 border-sky-500 text-white';
+                btn.title = t.voiceTranscribing;
+                btn.innerHTML = '<i data-lucide="loader-2" class="w-5 h-5 animate-spin"></i>';
+            } else {
+                btn.className += dark
+                    ? 'bg-stone-900 border-stone-700 text-stone-200 hover:bg-stone-800'
+                    : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50';
+                btn.title = t.voiceStart;
+                btn.innerHTML = '<i data-lucide="mic" class="w-5 h-5"></i>';
+            }
+            createIcons({ icons });
         }
 
-        // 3. REFRESCAR ICONOS DESPUES DE RENDERIZAR
+        if (bar) {
+            if (status.isRecording) {
+                bar.classList.remove('hidden');
+                bar.innerHTML = `
+                    <span class="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"></span>
+                    <span class="truncate min-w-0">${this.voiceInterimText ? this._escapeInline(this.voiceInterimText) : t.voiceListening}</span>`;
+            } else if (status.isTranscribing) {
+                bar.classList.remove('hidden');
+                bar.innerHTML = `
+                    <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin shrink-0 text-sky-500"></i>
+                    <span class="truncate min-w-0">${t.voiceTranscribing}</span>`;
+                createIcons({ icons });
+            } else {
+                bar.classList.add('hidden');
+                bar.innerHTML = '';
+            }
+        }
+    }
+
+    _escapeInline(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+
+    setVoiceEngine(pref) {
+        VoiceService.setEnginePref(pref);
+    }
+
+    async downloadLocalVoiceModel() {
+        const t = getText(store.state.language);
+        try {
+            await VoiceService.downloadWhisperModel();
+            this.showToast(t.voiceToastDownloaded, 'success');
+        } catch (err) {
+            console.error(err);
+            this.showToast(t.voiceToastDownloadErr, 'error');
+        }
+    }
+
+    async deleteLocalVoiceModel() {
+        const t = getText(store.state.language);
+        await VoiceService.deleteWhisperModel();
+        this.showToast(t.voiceToastDeleted, 'info');
+    }
+
+    // ---------- In-App Toasts & Modals ----------
+    showToast(message, type = 'info') {
+        if (!this.toastRoot) return;
+        const tone = {
+            success: 'bg-emerald-600 text-white border-emerald-500',
+            error: 'bg-rose-600 text-white border-rose-500',
+            warning: 'bg-amber-600 text-white border-amber-500',
+            info: 'bg-stone-800 text-white border-stone-700'
+        }[type];
+
+        const el = document.createElement('div');
+        el.className = `toast-enter max-w-sm px-4 py-2.5 rounded-2xl border shadow-lg text-xs font-semibold text-center leading-snug break-words ${tone}`;
+        el.innerText = message;
+
+        this.toastRoot.innerHTML = '';
+        this.toastRoot.appendChild(el);
+
+        setTimeout(() => {
+            el.classList.remove('toast-enter');
+            el.classList.add('toast-exit');
+            setTimeout(() => el.remove(), 220);
+        }, 2800);
+    }
+
+    closeModal() {
+        this.voiceModalOpen = false;
+        if (this.modalRoot) this.modalRoot.innerHTML = '';
+    }
+
+    openCapsuleModal() {
+        const capsule = findTimeCapsuleEntry(store.state.history);
+        if (!capsule || !this.modalRoot) return;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+        const e = capsule.entry;
+        const previewLines = ['morning', 'afternoon', 'anecdote']
+            .filter((k) => e[k] && String(e[k]).trim().length > 0)
+            .map((k) => `<div class="text-left"><div class="text-[10px] font-bold uppercase opacity-60">${t.sectionLabels[k]}</div><p class="text-xs sm:text-sm italic break-words">${this._escapeInline(e[k])}</p></div>`)
+            .join('');
+
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 fade-in ${panel}">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                    <h3 class="font-bold font-serif text-lg flex items-center gap-2 min-w-0">
+                        <i data-lucide="history" class="w-4 h-4 shrink-0 text-amber-500"></i>
+                        <span class="truncate">${t.capsuleTitle}</span>
+                    </h3>
+                    <button onclick="window.app.closeModal()" class="p-1.5 rounded-full hover:bg-black/10"><i data-lucide="x" class="w-4 h-4"></i></button>
+                </div>
+                <p class="text-xs opacity-75 mb-4 break-words">${t.capsulePrompt(capsule.daysAgo)}</p>
+                <div id="capsule-secret" class="hidden space-y-2.5 p-3.5 rounded-xl border mb-4 ${dark ? 'bg-stone-950 border-stone-800' : 'bg-[#FAF9F6] border-stone-200'}">
+                    <div class="text-xs font-bold">${this._escapeInline(e.date || '')}</div>
+                    ${previewLines || `<p class="text-xs opacity-70">${t.paperSessionLabel}</p>`}
+                </div>
+                <button id="capsule-toggle-btn" onclick="const s=document.getElementById('capsule-secret'); const show=s.classList.toggle('hidden'); this.innerText=show?'${t.capsuleReveal}':'${t.capsuleHide}';"
+                    class="w-full py-2.5 rounded-xl font-bold text-sm bg-amber-600 hover:bg-amber-500 text-white">
+                    ${t.capsuleReveal}
+                </button>
+            </div>
+        </div>`;
         createIcons({ icons });
     }
 
-    renderRetrievalGrid() {
-        const container = document.getElementById('retrieval-container');
-        if (!container) return;
+    openWeeklyModal() {
+        if (!this.modalRoot) return;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+        const stats = computeWeeklyStats(store.state.history);
+        const diff = stats.prevAvgScorePct !== null ? stats.avgScorePct - stats.prevAvgScorePct : null;
+        const moodObj = stats.topMood ? MOOD_OPTIONS.find((m) => m.id === stats.topMood) : null;
 
-        const { isDarkMode, selectedItems } = store.state;
-        const c = isDarkMode ? { bg: 'bg-stone-800', txt: 'text-white', sel: 'bg-stone-600 ring-2 ring-stone-400' } : { bg: 'bg-white', txt: 'text-stone-800', sel: 'bg-stone-800 text-white' };
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 fade-in ${panel}">
+                <div class="flex items-center justify-between gap-2 mb-3">
+                    <h3 class="font-bold font-serif text-base sm:text-lg flex items-center gap-2 min-w-0">
+                        <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0 text-amber-500"></i>
+                        <span class="truncate">${t.weeklyTitle}</span>
+                    </h3>
+                    <button onclick="window.app.closeModal()" class="p-1.5 rounded-full hover:bg-black/10"><i data-lucide="x" class="w-4 h-4"></i></button>
+                </div>
 
-        // Aquí deberías tener acceso a MEMORY_ITEMS_POOL (asegúrate que esté importado)
-        const grid = MEMORY_ITEMS_POOL.map(item => {
-            const isSel = selectedItems.includes(item.id);
-            return `
-            <button data-id="${item.id}" class="p-4 rounded-xl border shadow-sm flex flex-col items-center transition-all ${isSel ? c.sel : c.bg + ' ' + c.txt}">
-                <span class="text-3xl mb-2 pointer-events-none">${item.emoji}</span>
-                <span class="text-xs font-bold uppercase pointer-events-none">${item.name}</span>
-            </button>`;
-        }).join('');
+                ${stats.total === 0 ? `<p class="text-xs opacity-70 text-center py-6">${t.weeklyEmpty}</p>` : `
+                    <div class="grid grid-cols-2 gap-2 mb-3">
+                        <div class="rounded-xl border p-3 text-center ${dark ? 'bg-stone-950 border-stone-800' : 'bg-[#FAF9F6] border-stone-200'}">
+                            <div class="text-2xl font-bold">${stats.total}</div>
+                            <div class="text-[11px] opacity-65">${t.weeklySessions}</div>
+                            <div class="text-[10px] opacity-60 mt-1">${stats.app} ${t.statsApp} · ${stats.paper} ${t.statsPaper}</div>
+                        </div>
+                        <div class="rounded-xl border p-3 text-center ${dark ? 'bg-stone-950 border-stone-800' : 'bg-[#FAF9F6] border-stone-200'}">
+                            <div class="text-2xl font-bold text-amber-500">${stats.avgScorePct}%</div>
+                            <div class="text-[11px] opacity-65">${t.weeklyAvg}</div>
+                            ${diff !== null ? `<div class="text-[10px] font-semibold mt-1 ${diff >= 0 ? 'text-emerald-500' : 'text-rose-500'}">${diff >= 0 ? t.weeklyTrendUp(diff) : t.weeklyTrendDown(diff)}</div>` : ''}
+                        </div>
+                    </div>
 
-        container.innerHTML = `
-            <h2 class="text-2xl font-bold text-center mb-6 ${isDarkMode ? 'text-white' : 'text-stone-800'}">Recuperación</h2>
-            <div class="grid grid-cols-4 gap-3 mb-6">${grid}</div>
-            <button id="btn-finish" class="w-full py-4 rounded-xl font-bold bg-amber-600 text-white shadow-lg">Finalizar</button>
+                    ${moodObj ? `
+                    <div class="rounded-xl border px-3 py-2 mb-3 flex items-center justify-between text-xs ${dark ? 'bg-stone-950 border-stone-800' : 'bg-[#FAF9F6] border-stone-200'}">
+                        <span class="opacity-70">${t.weeklyTopMood}</span>
+                        <span class="font-bold">${moodObj.emoji} ${moodObj.label[store.state.language]}</span>
+                    </div>` : ''}
+
+                    ${stats.anecdotes.length ? `
+                    <div>
+                        <div class="text-[10px] font-bold uppercase tracking-wider opacity-60 mb-1.5">${t.weeklyPickFav}</div>
+                        <div class="space-y-1.5">
+                            ${stats.anecdotes.slice(0, 5).map((a) => `
+                                <button onclick="window.app.toggleFavoriteEntry('${a.id}'); window.app.openWeeklyModal();"
+                                    class="w-full text-left p-2.5 rounded-xl border flex items-start gap-2 transition-colors ${a.isFavorite ? (dark ? 'border-amber-500 bg-amber-950/30' : 'border-amber-400 bg-amber-50') : (dark ? 'border-stone-800 hover:bg-stone-800/70' : 'border-stone-200 hover:bg-stone-50')}">
+                                    <i data-lucide="star" class="w-3.5 h-3.5 shrink-0 mt-0.5 ${a.isFavorite ? 'text-amber-500 fill-amber-400' : 'opacity-40'}"></i>
+                                    <div class="min-w-0">
+                                        <div class="text-[10px] opacity-60">${this._escapeInline(a.date)}</div>
+                                        <div class="text-xs italic break-words">${this._escapeInline(a.text)}</div>
+                                    </div>
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>` : ''}
+                `}
+            </div>
+        </div>`;
+        createIcons({ icons });
+    }
+
+    openMenu() {
+        if (!this.modalRoot) return;
+        this.voiceModalOpen = false;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+        const row = dark ? 'hover:bg-stone-800 text-stone-200' : 'hover:bg-stone-100 text-stone-700';
+
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-4 sm:p-5 fade-in ${panel}">
+                <div class="flex items-center justify-between gap-2 mb-2 px-1">
+                    <h3 class="font-bold font-serif text-base truncate min-w-0">${t.menuTitle}</h3>
+                    <button onclick="window.app.closeModal()" class="p-1.5 rounded-full shrink-0 hover:bg-black/10">
+                        <i data-lucide="x" class="w-4 h-4"></i>
+                    </button>
+                </div>
+                <div class="space-y-1">
+                    <button onclick="window.app.handleDriveSync()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="cloud" class="w-4 h-4 shrink-0 text-indigo-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuDrive}</span>
+                    </button>
+                    <button onclick="window.app.exportLocalData()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="download" class="w-4 h-4 shrink-0 text-amber-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuExport}</span>
+                    </button>
+                    <button onclick="window.app.exportMarkdownData()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="file-text" class="w-4 h-4 shrink-0 text-emerald-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuExportMd}</span>
+                    </button>
+                    <button onclick="window.app.triggerImport()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="upload" class="w-4 h-4 shrink-0 text-sky-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuImport}</span>
+                    </button>
+                    <button onclick="window.app.openVoiceModal()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="mic" class="w-4 h-4 shrink-0 text-rose-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuVoice}</span>
+                    </button>
+                    <button onclick="window.app.openWeeklyModal()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0 text-amber-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.weeklyBtn}</span>
+                    </button>
+                    <button onclick="window.app.closeModal(); window.app.openOnboarding();" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="play-circle" class="w-4 h-4 shrink-0 text-sky-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuGuide}</span>
+                    </button>
+                    <div class="border-t my-1.5 ${dark ? 'border-stone-800' : 'border-stone-200'}"></div>
+                    <button onclick="window.app.openDonateModal()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="heart" class="w-4 h-4 shrink-0 text-rose-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuDonate}</span>
+                    </button>
+                </div>
+            </div>
+        </div>`;
+        createIcons({ icons });
+    }
+
+    openVoiceModal() {
+        if (!this.modalRoot) return;
+        this.voiceModalOpen = true;
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div id="voice-modal-body" class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 fade-in ${panel}"></div>
+        </div>`;
+        this.renderVoiceModalBody(VoiceService.getStatus());
+    }
+
+    renderVoiceModalBody(status) {
+        const body = document.getElementById('voice-modal-body');
+        if (!body) return;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const card = dark ? 'bg-stone-950 border-stone-800' : 'bg-[#FAF9F6] border-stone-200';
+        const optionCls = (active) => active
+            ? (dark ? 'border-sky-500 bg-sky-900/30 text-sky-200' : 'border-sky-500 bg-sky-50 text-sky-900')
+            : (dark ? 'border-stone-800 hover:bg-stone-800/70 text-stone-300' : 'border-stone-200 hover:bg-stone-50 text-stone-700');
+        const badgeCls = status.whisperDownloaded
+            ? (dark ? 'bg-emerald-900/40 text-emerald-300' : 'bg-emerald-100 text-emerald-800')
+            : (dark ? 'bg-stone-800 text-stone-400' : 'bg-stone-200 text-stone-600');
+
+        body.innerHTML = `
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <h3 class="font-bold font-serif text-lg flex items-center gap-2 min-w-0">
+                    <i data-lucide="mic" class="w-4 h-4 shrink-0 text-rose-500"></i>
+                    <span class="truncate">${t.voiceModalTitle}</span>
+                </h3>
+                <button onclick="window.app.closeModal()" aria-label="${t.menuClose}" class="p-1.5 rounded-full shrink-0 hover:bg-black/10">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <p class="text-xs opacity-75 leading-relaxed mb-4 break-words">${t.voiceModalSub}</p>
+
+            <div class="mb-4">
+                <div class="text-[11px] font-bold uppercase tracking-wider opacity-60 mb-2">${t.voiceEngineLabel}</div>
+                <div class="space-y-1.5">
+                    ${[
+                        ['auto', t.voiceEngineAuto],
+                        ['native', t.voiceEngineNative],
+                        ['whisper', t.voiceEngineWhisper]
+                    ].map(([val, label]) => `
+                        <button onclick="window.app.setVoiceEngine('${val}')"
+                            class="w-full px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${optionCls(status.enginePref === val)}">
+                            <span class="min-w-0 break-words">${label}</span>
+                            ${status.enginePref === val ? '<i data-lucide="check" class="w-4 h-4 shrink-0"></i>' : ''}
+                        </button>
+                    `).join('')}
+                </div>
+            </div>
+
+            <div class="rounded-2xl border p-3.5 space-y-2.5 ${card}">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold break-words">${t.voiceModelTitle}</div>
+                        <p class="text-[11px] opacity-70 leading-snug mt-0.5 break-words">${t.voiceModelDesc}</p>
+                    </div>
+                    <span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeCls}">
+                        ${status.whisperDownloaded ? t.voiceModelReady : t.voiceModelNotDownloaded}
+                    </span>
+                </div>
+
+                ${status.whisperDownloading ? `
+                    <div class="space-y-1.5">
+                        <div class="flex justify-between text-[11px] font-semibold">
+                            <span>${t.voiceModelDownloading(status.whisperProgress)}</span>
+                        </div>
+                        <div class="h-2 rounded-full overflow-hidden ${dark ? 'bg-stone-800' : 'bg-stone-200'}">
+                            <div class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: ${status.whisperProgress}%"></div>
+                        </div>
+                    </div>
+                ` : status.whisperDownloaded ? `
+                    <button onclick="window.app.deleteLocalVoiceModel()"
+                        class="w-full py-2.5 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 text-rose-500 ${dark ? 'border-rose-900/60 hover:bg-rose-950/40' : 'border-rose-200 hover:bg-rose-50'}">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> ${t.voiceModelDeleteBtn}
+                    </button>
+                ` : `
+                    <button onclick="window.app.downloadLocalVoiceModel()"
+                        class="w-full py-2.5 px-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm inline-flex items-center justify-center gap-1.5">
+                        <i data-lucide="download" class="w-3.5 h-3.5"></i> ${t.voiceModelDownloadBtn}
+                    </button>
+                `}
+            </div>
         `;
+        createIcons({ icons });
+    }
 
-        container.querySelectorAll('button[data-id]').forEach(b => {
-            b.onclick = () => this.toggleMemoryItem(b.dataset.id);
-        });
-        document.getElementById('btn-finish').onclick = () => this.analyzeAndFinish();
+    openConfirmLeave() {
+        if (!this.modalRoot) return;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 sm:p-6 text-center fade-in ${panel}">
+                <h3 class="font-bold font-serif text-lg mb-2 break-words">${t.confirmLeaveTitle}</h3>
+                <p class="text-xs sm:text-sm opacity-75 mb-5 leading-relaxed break-words">${t.confirmLeaveDesc}</p>
+                <div class="flex flex-col-reverse sm:flex-row gap-2">
+                    <button onclick="window.app.closeModal()"
+                        class="flex-1 py-2.5 px-3 rounded-xl border text-sm font-semibold break-words ${dark ? 'border-stone-700 hover:bg-stone-800' : 'border-stone-300 hover:bg-stone-50'}">
+                        ${t.confirmCancel}
+                    </button>
+                    <button onclick="window.app.goHome()"
+                        class="flex-1 py-2.5 px-3 rounded-xl text-sm font-bold bg-rose-600 hover:bg-rose-500 text-white break-words">
+                        ${t.confirmAccept}
+                    </button>
+                </div>
+            </div>
+        </div>`;
+    }
+
+    openDonateModal() {
+        if (!this.modalRoot) return;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 sm:p-6 text-center relative fade-in ${panel}">
+                <button onclick="window.app.closeModal()" aria-label="${t.menuClose}" class="absolute top-3 right-3 p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/10">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+                <div class="w-14 h-14 bg-rose-500/15 rounded-full flex items-center justify-center mx-auto mb-3 text-rose-500">
+                    <i data-lucide="coffee" class="w-7 h-7"></i>
+                </div>
+                <h3 class="text-xl font-bold font-serif mb-2 px-4 break-words">${t.donateTitle}</h3>
+                <p class="text-xs sm:text-sm opacity-75 mb-5 leading-relaxed break-words">
+                    ${t.donateBody}
+                    <span class="block mt-1.5">${t.donateSub}</span>
+                </p>
+                <a href="https://ko-fi.com/brauliofv" target="_blank" rel="noopener noreferrer"
+                    class="flex items-center justify-center gap-2 w-full py-3 px-4 rounded-xl font-bold text-sm text-white bg-[#FF5E5B] hover:bg-[#ff4642] shadow-md transition-colors break-words">
+                    <i data-lucide="heart" class="w-4 h-4 shrink-0 fill-white"></i>
+                    <span>${t.donateCta}</span>
+                </a>
+                <div class="mt-3 text-[11px] opacity-55 break-words">${t.donateFoot}</div>
+            </div>
+        </div>`;
+        createIcons({ icons });
+    }
+
+    render(state) {
+        if (!this.root) return;
+        this.root.innerHTML = Render.shell(state);
+        const timerEl = document.getElementById('timer-display');
+        if (timerEl && state.timerInterval) {
+            timerEl.innerText = formatTime(state.timer);
+            timerEl.classList.toggle('text-red-500', state.timer <= 10 && state.timer > 0);
+            timerEl.classList.toggle('animate-pulse', state.timer <= 10);
+        }
+        createIcons({ icons });
     }
 }
 
-// 4. EXPONER LA APP A WINDOW (Crucial para que los onclick="" del HTML funcionen)
 window.app = new App();

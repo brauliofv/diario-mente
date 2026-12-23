@@ -2,17 +2,39 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Tus estilos personalizados */
+/* Smooth base & theme transitions */
+html,
+body {
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+    transition: background-color 300ms ease, color 300ms ease;
+}
+
+body.dark {
+    background-color: #0c0a09;
+    color: #e7e5e4;
+}
+
+/* Gentle color transition helper for theme switching */
+.theme-transition,
+.theme-transition * {
+    transition-property: background-color, border-color, color, fill, stroke;
+    transition-duration: 280ms;
+    transition-timing-function: ease;
+}
+
+/* Preserve instant transforms/opacity animations where needed */
 .fade-in {
-    animation: fadeIn 0.6s ease-out forwards;
+    animation: fadeIn 0.35s ease-out forwards;
 }
 
 @keyframes fadeIn {
     from {
         opacity: 0;
-        transform: translateY(15px);
+        transform: translateY(8px);
     }
-
     to {
         opacity: 1;
         transform: translateY(0);
@@ -21,7 +43,7 @@
 
 /* Scrollbar */
 ::-webkit-scrollbar {
-    width: 8px;
+    width: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -37,56 +59,199 @@
     background: #78716c;
 }
 
-body.dark {
-    background-color: #0c0a09;
-    color: #e7e5e4;
+/* Toast animations */
+.toast-enter {
+    animation: toastIn 0.25s ease-out forwards;
 }
 
-/* Blur helper */
-.blur-sm {
-    filter: blur(1px);
+.toast-exit {
+    animation: toastOut 0.2s ease-in forwards;
 }
 
-.pointer-events-none {
-    pointer-events: none;
+@keyframes toastIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.96);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
 }
 
-/* Easing functions */
-::view-transition-group(root) {
-    animation-timing-function: var(--expo-in);
+@keyframes toastOut {
+    from {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+    to {
+        opacity: 0;
+        transform: translateY(6px) scale(0.96);
+    }
 }
 
-/* View Transitions API */
-::view-transition-group(root) {
-    animation-timing-function: var(--expo-in);
+/* Onboarding dynamic animations */
+@keyframes floatSlow {
+    0%, 100% {
+        transform: translateY(0px);
+    }
+    50% {
+        transform: translateY(-7px);
+    }
 }
 
-::view-transition-new(root) {
-    mask: url('/brain-b.png') center / 0 no-repeat;
-    animation: scale 1s;
-    animation-fill-mode: both;
+@keyframes sunRise {
+    0%, 100% {
+        transform: translateY(6px) scale(0.94);
+    }
+    50% {
+        transform: translateY(-6px) scale(1.06);
+    }
 }
 
-::view-transition-old(root),
-.dark::view-transition-old(root) {
-    animation: scale 1s;
-    animation-fill-mode: both;
+@keyframes raySpin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
 }
 
-@keyframes scale {
+@keyframes moonGlow {
+    0%, 100% {
+        transform: rotate(-8deg) scale(0.96);
+        opacity: 0.9;
+    }
+    50% {
+        transform: rotate(6deg) scale(1.04);
+        opacity: 1;
+    }
+}
+
+@keyframes twinkle {
+    0%, 100% {
+        opacity: 0.25;
+        transform: scale(0.75);
+    }
+    50% {
+        opacity: 1;
+        transform: scale(1.15);
+    }
+}
+
+@keyframes penWrite {
+    0%, 100% {
+        transform: translate(-8px, -2px) rotate(-14deg);
+    }
+    25% {
+        transform: translate(6px, 0px) rotate(-6deg);
+    }
+    50% {
+        transform: translate(-4px, 5px) rotate(-16deg);
+    }
+    75% {
+        transform: translate(8px, 6px) rotate(-8deg);
+    }
+}
+
+@keyframes lineDraw {
     0% {
-        mask-size: 0;
+        transform: scaleX(0);
+        opacity: 0.2;
     }
-
-    10% {
-        mask-size: 50vmax;
+    50%, 85% {
+        transform: scaleX(1);
+        opacity: 1;
     }
-
-    90% {
-        mask-size: 50vmax;
-    }
-
     100% {
-        mask-size: 4000vmax;
+        transform: scaleX(1);
+        opacity: 0.2;
     }
+}
+
+@keyframes memoryPop {
+    0%, 15% {
+        transform: scale(0.85);
+        opacity: 0.35;
+    }
+    30%, 55% {
+        transform: scale(1.08);
+        opacity: 1;
+    }
+    70%, 100% {
+        transform: scale(0.92);
+        opacity: 0.4;
+    }
+}
+
+.anim-float {
+    animation: floatSlow 3.2s ease-in-out infinite;
+}
+
+.anim-sun {
+    animation: sunRise 3.2s ease-in-out infinite;
+}
+
+.anim-spin-slow {
+    animation: raySpin 14s linear infinite;
+}
+
+.anim-moon {
+    animation: moonGlow 3.6s ease-in-out infinite;
+}
+
+.anim-twinkle {
+    animation: twinkle 2s ease-in-out infinite;
+}
+
+.anim-pen {
+    animation: penWrite 2.8s ease-in-out infinite;
+}
+
+.anim-line {
+    transform-origin: left center;
+    animation: lineDraw 2.8s ease-in-out infinite;
+}
+
+.anim-memory-pop {
+    animation: memoryPop 2.8s ease-in-out infinite;
+}
+
+/* Onboarding story timer progress bar */
+@keyframes storyProgress {
+    from {
+        transform: scaleX(0);
+    }
+    to {
+        transform: scaleX(1);
+    }
+}
+
+.story-bar-fill {
+    transform-origin: left center;
+    animation: storyProgress 7.5s linear forwards;
+}
+
+.story-bar-paused {
+    animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .anim-float,
+    .anim-sun,
+    .anim-spin-slow,
+    .anim-moon,
+    .anim-twinkle,
+    .anim-pen,
+    .anim-line,
+    .anim-memory-pop,
+    .fade-in {
+        animation: none !important;
+    }
+}
+
+/* Blur helper for paused textarea */
+.blur-paused {
+    filter: blur(2px);
 }

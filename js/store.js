@@ -1,34 +1,122 @@
 // js/store.js
-import { AppStep, MEMORY_ITEMS_POOL, GUIDED_PROMPTS_POOL, PROMPTS } from './constants.js';
+import { AppStep, MEMORY_ITEMS_POOL, REVERSE_SESSION_STEPS, SESSION_STEPS } from './constants.js';
+import { pickSessionQuestions } from './questions.js';
+import { getText } from './i18n.js';
+import {
+    analyzeMemoryRichness,
+    buildRetrievalGridItems,
+    clearPendingIntention,
+    getAdaptiveConfig,
+    loadPendingIntention,
+    pickActivationChallenge,
+    pickSensoryAnchors,
+    savePendingIntention,
+    shouldUseReverseMode
+} from './dynamics.js';
 
 const STORAGE_KEY = 'neurolog_sessions_v2';
-const generateId = () => crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).substr(2);
+const LANG_KEY = 'neurolog_lang';
+const ONBOARDING_KEY = 'neurolog_onboarding_done';
+const FORMAT_KEY = 'neurolog_preferred_format';
+const THEME_KEY = 'theme';
 
-// Singleton Store
+const generateId = () =>
+    (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : Date.now().toString(36) + Math.random().toString(36).slice(2);
+
+const getDayKey = (timestamp) => {
+    const d = new Date(timestamp);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+};
+
+export const calculateStreak = (history) => {
+    if (!Array.isArray(history) || history.length === 0) return 0;
+    const uniqueDays = new Set(history.map((h) => getDayKey(h.timestamp)));
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    let cursor = new Date(today);
+    if (!uniqueDays.has(getDayKey(cursor.getTime()))) {
+        cursor.setDate(cursor.getDate() - 1);
+        if (!uniqueDays.has(getDayKey(cursor.getTime()))) return 0;
+    }
+
+    let streak = 0;
+    while (uniqueDays.has(getDayKey(cursor.getTime()))) {
+        streak++;
+        cursor.setDate(cursor.getDate() - 1);
+    }
+    return streak;
+};
+
 export const store = {
     state: {
         currentStep: AppStep.WELCOME,
-        sessionMode: 'EVENING',
+        sessionMode: 'EVENING', // 'MORNING' | 'EVENING'
+        sessionFormat: 'APP', // 'APP' | 'PAPER'
+        language: 'es',
+        hasChosenLanguage: false,
+        onboardingSeen: false,
+        onboardingIndex: 0,
+        onboardingPaused: false,
         isDarkMode: false,
         isPaused: false,
         isSyncing: false,
         timer: 0,
         timerInterval: null,
 
-        // Offline Guided Mode
-        isGuidedMode: false,
-        guidedSessionsCompleted: 0,
-        guidedSessionQuestions: [],
-        guidedCurrentQuestionIndex: 0,
+        // Unified session blueprint (same questions for APP and PAPER)
+        sessionQuestions: {},
+        isReverseSession: false,
+        activationChallenge: null,
+        adaptiveConfig: { level: 1, itemCount: 5, encodingSeconds: 30 },
+        sensoryAnchors: {},
+        deepenPromptIdx: -1,
 
-        // Calendario
-        calendarDate: new Date(), // Fecha que se está viendo
-        selectedFilterDate: null, // Fecha seleccionada para filtrar historial
+        // Retrieval sub-phases: 'free' -> 'grid' -> 'order'
+        retrievalPhase: 'free',
+        retrievalItems: [],
+        orderQuestion: null,
 
+        // Prospective memory (tomorrow's intention)
+        pendingIntention: null,
+
+        // Calendar
+        calendarDate: new Date(),
+        selectedFilterDate: null,
+
+        // Current session entry
         currentEntry: {
-            id: null, timestamp: 0, date: '', sessionType: 'EVENING',
-            morning: '', midMorning: '', afternoon: '', midAfternoon: '',
-            spatial: '', anecdote: '', memoryScore: 0, feedback: '', synced: false
+            id: null,
+            timestamp: 0,
+            date: '',
+            sessionType: 'EVENING',
+            format: 'APP',
+            morning: '',
+            midMorning: '',
+            afternoon: '',
+            midAfternoon: '',
+            spatial: '',
+            anecdote: '',
+            promptsUsed: {},
+            promptTexts: {},
+            isReverse: false,
+            activationId: '',
+            mood: '',
+            freeRecallText: '',
+            freeRecallHits: 0,
+            orderCorrect: null,
+            prospectiveCheck: '',
+            prospectiveIntention: '',
+            richness: null,
+            isFavorite: false,
+            memoryScore: 0,
+            maxScore: 5,
+            feedback: '',
+            tipTitle: '',
+            tipDesc: '',
+            synced: false
         },
 
         targetItems: [],
@@ -41,132 +129,353 @@ export const store = {
     init() {
         try {
             const savedHistory = localStorage.getItem(STORAGE_KEY);
-            if (savedHistory) this.state.history = JSON.parse(savedHistory);
+            if (savedHistory) {
+                const parsed = JSON.parse(savedHistory);
+                this.state.history = Array.isArray(parsed) ? parsed : [];
+            }
         } catch (e) {
-            console.error("Error cargando historial:", e);
+            console.error('Error cargando historial:', e);
             this.state.history = [];
         }
 
         try {
-            const guidedStats = localStorage.getItem('neurolog_guided_stats');
-            if (guidedStats) this.state.guidedSessionsCompleted = parseInt(guidedStats) || 0;
-        } catch (e) {}
+            const savedLang = localStorage.getItem(LANG_KEY);
+            if (savedLang === 'es' || savedLang === 'en') {
+                this.state.language = savedLang;
+                this.state.hasChosenLanguage = true;
+            }
+            this.state.onboardingSeen = localStorage.getItem(ONBOARDING_KEY) === '1';
 
-        const savedTheme = localStorage.getItem('theme');
+            const savedFormat = localStorage.getItem(FORMAT_KEY);
+            if (savedFormat === 'APP' || savedFormat === 'PAPER') {
+                this.state.sessionFormat = savedFormat;
+            }
+        } catch {
+            // Ignore storage errors
+        }
+
+        this.state.pendingIntention = loadPendingIntention();
+        document.documentElement.lang = this.state.language;
+
+        const savedTheme = localStorage.getItem(THEME_KEY);
         if (savedTheme === 'dark') {
             this.state.isDarkMode = true;
-            document.body.classList.add('dark');
+        }
+        this.applyThemeDOM();
+
+        if (!this.state.hasChosenLanguage) {
+            this.state.currentStep = AppStep.LANG_SELECT;
+        } else if (!this.state.onboardingSeen) {
+            this.state.currentStep = AppStep.ONBOARDING;
+        } else {
+            this.state.currentStep = AppStep.WELCOME;
         }
     },
 
-    subscribe(fn) { this.listeners.push(fn); },
-    notify() { this.listeners.forEach(fn => fn(this.state)); },
+    getActiveSteps() {
+        return this.state.isReverseSession ? REVERSE_SESSION_STEPS : SESSION_STEPS;
+    },
 
-    setState(newState) {
-        this.state = { ...this.state, ...newState };
+    subscribe(fn) {
+        this.listeners.push(fn);
+    },
+
+    notify() {
+        this.listeners.forEach((fn) => fn(this.state));
+    },
+
+    setState(partial) {
+        this.state = { ...this.state, ...partial };
         this.notify();
     },
 
     setStep(step) {
+        this.state.deepenPromptIdx = -1;
         this.state.currentStep = step;
         this.notify();
     },
 
-    toggleTheme() {
-        const switchTheme = () => {
-            this.state.isDarkMode = !this.state.isDarkMode;
-            document.body.classList.toggle('dark', this.state.isDarkMode);
-            localStorage.setItem('theme', this.state.isDarkMode ? 'dark' : 'light');
-            this.notify();
-        };
-
-        if (!document.startViewTransition) {
-            switchTheme();
-        } else {
-            document.startViewTransition(switchTheme);
+    clearTimer() {
+        if (this.state.timerInterval) {
+            clearInterval(this.state.timerInterval);
+            this.state.timerInterval = null;
         }
     },
 
-    startSession(mode) {
-        this.state.sessionMode = mode;
-        this.state.currentEntry = {
-            id: generateId(),
-            timestamp: Date.now(),
-            sessionType: mode,
-            date: new Date().toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }),
-            synced: false
-        };
-
-        // Auto tema
-        if (mode === 'EVENING' && !this.state.isDarkMode) this.toggleTheme();
-        if (mode === 'MORNING' && this.state.isDarkMode) this.toggleTheme();
-
-        // Items aleatorios
-        this.state.targetItems = [...MEMORY_ITEMS_POOL].sort(() => 0.5 - Math.random()).slice(0, 5);
-        this.state.selectedItems = [];
-
-        this.setStep(AppStep.MORNING_RECALL);
+    applyThemeDOM() {
+        const dark = this.state.isDarkMode;
+        document.documentElement.classList.toggle('dark', dark);
+        document.body.classList.toggle('dark', dark);
+        document.body.classList.toggle('bg-[#E7E5E4]', !dark);
+        document.body.classList.toggle('bg-stone-950', dark);
+        document.body.classList.toggle('text-stone-800', !dark);
+        document.body.classList.toggle('text-stone-200', dark);
+        const meta = document.getElementById('meta-theme-color');
+        if (meta) meta.setAttribute('content', dark ? '#0c0a09' : '#E7E5E4');
     },
 
-    startGuidedSession() {
-        this.state.isGuidedMode = true;
-        this.state.sessionMode = 'GUIDED';
-        this.state.currentEntry = { id: generateId(), timestamp: Date.now(), sessionType: 'GUIDED', synced: false };
-        
-        // Auto tema guiado
-        if (!this.state.isDarkMode) this.toggleTheme();
-
-        // Items aleatorios para la fase de Memory Encoding reutilizada
-        this.state.targetItems = [...MEMORY_ITEMS_POOL].sort(() => 0.5 - Math.random()).slice(0, 5);
-        this.state.selectedItems = [];
-
-        // Generación de preguntas basadas en pseudo-semilla de sesión
-        const timeSeed = new Date().getTime();
-        const pickRandom = (arr, seedMod) => arr[Math.floor(Math.abs(Math.sin(timeSeed * seedMod)) * arr.length)];
-        
-        // Determinar contexto horario
-        const isMorning = new Date().getHours() < 12;
-        const timeMode = isMorning ? 'MORNING' : 'EVENING';
-
-        this.state.guidedSessionQuestions = [
-            PROMPTS[AppStep.MORNING_RECALL][timeMode],
-            PROMPTS[AppStep.AFTERNOON_RECALL][timeMode],
-            PROMPTS[AppStep.ANECDOTE][timeMode],
-            pickRandom(GUIDED_PROMPTS_POOL.SENSORY, 1),
-            pickRandom(GUIDED_PROMPTS_POOL.GENERAL, 2),
-            pickRandom(GUIDED_PROMPTS_POOL.PARTICULAR, 3)
-        ];
-        this.state.guidedCurrentQuestionIndex = 0;
-        
-        this.setStep(AppStep.GUIDED_COGNITIVE_ACTIVATION);
+    toggleTheme() {
+        document.documentElement.classList.add('theme-transition');
+        this.state.isDarkMode = !this.state.isDarkMode;
+        this.applyThemeDOM();
+        try {
+            localStorage.setItem(THEME_KEY, this.state.isDarkMode ? 'dark' : 'light');
+        } catch {}
+        this.notify();
+        setTimeout(() => {
+            document.documentElement.classList.remove('theme-transition');
+        }, 320);
     },
 
-    finishGuidedSession() {
-        this.state.guidedSessionsCompleted++;
-        localStorage.setItem('neurolog_guided_stats', this.state.guidedSessionsCompleted.toString());
-        this.state.isGuidedMode = false;
+    setLanguage(lang, goNext = false) {
+        const normalized = lang === 'en' ? 'en' : 'es';
+        this.state.language = normalized;
+        this.state.hasChosenLanguage = true;
+        document.documentElement.lang = normalized;
+        try {
+            localStorage.setItem(LANG_KEY, normalized);
+        } catch {}
+
+        if (goNext) {
+            if (!this.state.onboardingSeen) {
+                this.state.onboardingIndex = 0;
+                this.state.onboardingPaused = false;
+                this.state.currentStep = AppStep.ONBOARDING;
+            } else {
+                this.state.currentStep = AppStep.WELCOME;
+            }
+        }
+        this.notify();
+    },
+
+    setSessionFormat(format) {
+        const normalized = format === 'PAPER' ? 'PAPER' : 'APP';
+        this.state.sessionFormat = normalized;
+        try {
+            localStorage.setItem(FORMAT_KEY, normalized);
+        } catch {}
+        this.notify();
+    },
+
+    completeOnboarding() {
+        this.state.onboardingSeen = true;
+        this.state.onboardingIndex = 0;
+        this.state.onboardingPaused = false;
+        try {
+            localStorage.setItem(ONBOARDING_KEY, '1');
+        } catch {}
         this.setStep(AppStep.WELCOME);
     },
 
-    // Calendario Logica
+    openOnboarding() {
+        this.clearTimer();
+        this.state.onboardingIndex = 0;
+        this.state.onboardingPaused = false;
+        this.setStep(AppStep.ONBOARDING);
+    },
+
+    setOnboardingIndex(idx) {
+        const clamped = Math.max(0, Math.min(3, idx));
+        if (this.state.onboardingIndex !== clamped) {
+            this.state.onboardingIndex = clamped;
+            this.notify();
+        }
+    },
+
+    createSessionPlan(mode, format) {
+        const isReverse = shouldUseReverseMode(mode);
+        const steps = isReverse ? REVERSE_SESSION_STEPS : SESSION_STEPS;
+        const categories = steps.filter((s) => s.field).map((s) => s.field);
+        const sessionQuestions = pickSessionQuestions(mode, categories);
+
+        // Adaptive difficulty based on last 3 sessions (#11)
+        const adaptiveConfig = getAdaptiveConfig(this.state.history);
+        const targetItems = [...MEMORY_ITEMS_POOL]
+            .sort(() => Math.random() - 0.5)
+            .slice(0, adaptiveConfig.itemCount);
+
+        // Semantic distractors in the retrieval grid (#12)
+        const retrievalItems = buildRetrievalGridItems(targetItems, Math.max(25, adaptiveConfig.itemCount * 4));
+
+        // Order / position bonus question (#8)
+        const askFirst = Math.random() < 0.5;
+        const correctItem = askFirst ? targetItems[0] : targetItems[targetItems.length - 1];
+        const orderQuestion = {
+            type: askFirst ? 'first' : 'last',
+            correctId: correctItem.id,
+            correctItem,
+            options: [...targetItems].sort(() => Math.random() - 0.5),
+            answered: null
+        };
+
+        // Rotating sensory micro-anchors (#2)
+        const anchorPool = pickSensoryAnchors();
+        const sensoryAnchors = {};
+        categories.forEach((cat, i) => {
+            sensoryAnchors[cat] = anchorPool[i % anchorPool.length];
+        });
+
+        // Rotating cognitive activation warm-up (#10 + 3s / 7s / 3&7)
+        const activationChallenge = pickActivationChallenge();
+
+        const t = getText(this.state.language);
+        const now = Date.now();
+
+        return {
+            isReverse,
+            activationChallenge,
+            adaptiveConfig,
+            sensoryAnchors,
+            sessionQuestions,
+            targetItems,
+            retrievalItems,
+            orderQuestion,
+            entry: {
+                id: generateId(),
+                timestamp: now,
+                sessionType: mode,
+                format,
+                date: new Date(now).toLocaleDateString(t.locale, {
+                    weekday: 'long',
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                }),
+                morning: '',
+                midMorning: '',
+                afternoon: '',
+                midAfternoon: '',
+                spatial: '',
+                anecdote: '',
+                promptsUsed: Object.fromEntries(
+                    Object.entries(sessionQuestions).map(([cat, q]) => [cat, q.id])
+                ),
+                promptTexts: Object.fromEntries(
+                    Object.entries(sessionQuestions).map(([cat, q]) => [cat, { es: q.text.es, en: q.text.en }])
+                ),
+                isReverse,
+                activationId: activationChallenge.id,
+                mood: '',
+                freeRecallText: '',
+                freeRecallHits: 0,
+                orderCorrect: null,
+                prospectiveCheck: '',
+                prospectiveIntention: '',
+                richness: null,
+                isFavorite: false,
+                memoryScore: 0,
+                maxScore: adaptiveConfig.itemCount,
+                feedback: '',
+                tipTitle: '',
+                tipDesc: '',
+                synced: false
+            }
+        };
+    },
+
+    startSession(mode, formatOverride = null) {
+        this.clearTimer();
+        const format = formatOverride || this.state.sessionFormat;
+        this.state.sessionMode = mode;
+        this.state.sessionFormat = format;
+        this.state.isPaused = false;
+        this.state.deepenPromptIdx = -1;
+        this.state.retrievalPhase = 'free';
+        this.state.pendingIntention = loadPendingIntention();
+
+        const plan = this.createSessionPlan(mode, format);
+        this.state.isReverseSession = plan.isReverse;
+        this.state.activationChallenge = plan.activationChallenge;
+        this.state.adaptiveConfig = plan.adaptiveConfig;
+        this.state.sensoryAnchors = plan.sensoryAnchors;
+        this.state.sessionQuestions = plan.sessionQuestions;
+        this.state.targetItems = plan.targetItems;
+        this.state.retrievalItems = plan.retrievalItems;
+        this.state.orderQuestion = plan.orderQuestion;
+        this.state.selectedItems = [];
+        this.state.currentEntry = plan.entry;
+
+        // Smooth automatic theme matching session mode
+        const shouldBeDark = mode === 'EVENING';
+        if (this.state.isDarkMode !== shouldBeDark) {
+            document.documentElement.classList.add('theme-transition');
+            this.state.isDarkMode = shouldBeDark;
+            this.applyThemeDOM();
+            try {
+                localStorage.setItem(THEME_KEY, shouldBeDark ? 'dark' : 'light');
+            } catch {}
+            setTimeout(() => {
+                document.documentElement.classList.remove('theme-transition');
+            }, 320);
+        }
+
+        this.setStep(AppStep.COGNITIVE_ACTIVATION);
+    },
+
+    setActivationChallenge(challenge) {
+        this.state.activationChallenge = challenge;
+        this.state.currentEntry.activationId = challenge.id;
+        this.notify();
+    },
+
+    recordProspectiveCheck(val) {
+        this.state.currentEntry.prospectiveCheck = val;
+        clearPendingIntention();
+        this.state.pendingIntention = null;
+        this.notify();
+    },
+
+    saveTomorrowIntention(text) {
+        const saved = savePendingIntention(text);
+        if (!saved) return null;
+        this.state.pendingIntention = saved;
+        this.state.currentEntry.prospectiveIntention = saved.text;
+        // Also persist into the saved history entry matching currentEntry.id
+        const idx = this.state.history.findIndex((h) => h.id === this.state.currentEntry.id);
+        if (idx !== -1) {
+            this.state.history[idx].prospectiveIntention = saved.text;
+            this.persist();
+        }
+        this.notify();
+        return saved;
+    },
+
+    toggleFavorite(entryId) {
+        const target = this.state.history.find((h) => h.id === entryId);
+        if (!target) return;
+        target.isFavorite = !target.isFavorite;
+        this.persist();
+        this.notify();
+    },
+
+    // Calendar logic
     prevMonth() {
         const d = this.state.calendarDate;
         this.state.calendarDate = new Date(d.getFullYear(), d.getMonth() - 1, 1);
         this.notify();
     },
+
     nextMonth() {
         const d = this.state.calendarDate;
         this.state.calendarDate = new Date(d.getFullYear(), d.getMonth() + 1, 1);
         this.notify();
     },
-    selectDate(dateStr) { // Formato YYYY-MM-DD
-        this.state.selectedFilterDate = (this.state.selectedFilterDate === dateStr) ? null : dateStr;
+
+    selectDate(dateStr) {
+        this.state.selectedFilterDate = this.state.selectedFilterDate === dateStr ? null : dateStr;
         this.notify();
     },
 
-    saveSession(feedback, score) {
+    saveSession(feedback, score, maxScore, tipTitle = '', tipDesc = '') {
         this.state.currentEntry.feedback = feedback;
         this.state.currentEntry.memoryScore = score;
+        this.state.currentEntry.maxScore = maxScore;
+        this.state.currentEntry.tipTitle = tipTitle;
+        this.state.currentEntry.tipDesc = tipDesc;
+        this.state.currentEntry.richness =
+            this.state.currentEntry.format === 'APP'
+                ? analyzeMemoryRichness(this.state.currentEntry)
+                : null;
         this.state.history.unshift({ ...this.state.currentEntry });
         this.persist();
     },
@@ -178,6 +487,10 @@ export const store = {
     },
 
     persist() {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state.history));
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state.history));
+        } catch (e) {
+            console.error('Error guardando historial:', e);
+        }
     }
 };
