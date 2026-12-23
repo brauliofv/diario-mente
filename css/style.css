@@ -62,7 +62,7 @@ body.dark {
 }
 
 ::view-transition-new(root) {
-    mask: url('public/brain-b.png') center / 0 no-repeat;
+    mask: url('/brain-b.png') center / 0 no-repeat;
     animation: scale 1s;
     animation-fill-mode: both;
 }
