@@ -290,7 +290,8 @@ export const store = {
     },
 
     setOnboardingIndex(idx) {
-        const clamped = Math.max(0, Math.min(3, idx));
+        const total = getText(this.state.language).onboardingSlides.length;
+        const clamped = Math.max(0, Math.min(total - 1, idx));
         if (this.state.onboardingIndex !== clamped) {
             this.state.onboardingIndex = clamped;
             this.notify();

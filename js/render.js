@@ -194,6 +194,62 @@ const onboardingIllustration = (slideId, isDark) => {
             </div>
         </div>`;
     }
+    if (slideId === 'dictation') {
+        return `
+        <div class="w-40 h-40 mx-auto rounded-3xl border flex items-center justify-center relative overflow-hidden ${cardBg}">
+            <span class="w-24 h-24 rounded-full border-2 border-rose-400/40 absolute anim-pulse-ring"></span>
+            <span class="w-16 h-16 rounded-full border-2 border-rose-400/60 absolute anim-pulse-ring" style="animation-delay: 0.7s"></span>
+            <div class="w-14 h-14 rounded-full bg-rose-600 text-white shadow-lg shadow-rose-500/30 flex items-center justify-center relative z-10 anim-float">
+                <i data-lucide="mic" class="w-6 h-6"></i>
+            </div>
+            <span class="absolute top-6 left-7 text-xs font-serif font-bold text-amber-500 anim-twinkle">¿?</span>
+            <span class="absolute top-7 right-7 text-xs font-serif font-bold text-sky-500 anim-twinkle" style="animation-delay: 0.5s">.,</span>
+            <div class="absolute bottom-4 right-5 w-7 h-7 rounded-full bg-emerald-600 text-white shadow-md flex items-center justify-center anim-float" style="animation-delay: 0.4s">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+            </div>
+        </div>`;
+    }
+    if (slideId === 'backup') {
+        return `
+        <div class="w-40 h-40 mx-auto rounded-3xl border flex items-center justify-center relative overflow-hidden ${cardBg}">
+            <div class="flex items-center justify-center gap-2.5">
+                <div class="w-14 h-20 rounded-xl border-2 p-2 flex flex-col justify-between shadow-sm anim-doc-left ${isDark ? 'bg-stone-900 border-amber-500/60' : 'bg-white border-amber-400'}">
+                    <span class="text-[9px] font-bold tracking-wider text-amber-500">{ }</span>
+                    <div class="space-y-1">
+                        <div class="h-1 rounded-full bg-amber-500/70 w-full"></div>
+                        <div class="h-1 rounded-full bg-stone-400/60 w-3/4"></div>
+                    </div>
+                    <span class="text-[10px] font-bold ${isDark ? 'text-stone-200' : 'text-stone-700'}">JSON</span>
+                </div>
+                <div class="w-14 h-20 rounded-xl border-2 p-2 flex flex-col justify-between shadow-sm anim-doc-right ${isDark ? 'bg-stone-900 border-emerald-500/60' : 'bg-white border-emerald-400'}">
+                    <i data-lucide="file-text" class="w-3.5 h-3.5 text-emerald-500"></i>
+                    <div class="space-y-1">
+                        <div class="h-1 rounded-full bg-emerald-500/70 w-full"></div>
+                        <div class="h-1 rounded-full bg-stone-400/60 w-4/5"></div>
+                    </div>
+                    <span class="text-[10px] font-bold ${isDark ? 'text-stone-200' : 'text-stone-700'}">.MD</span>
+                </div>
+            </div>
+        </div>`;
+    }
+    if (slideId === 'lock') {
+        return `
+        <div class="w-40 h-40 mx-auto rounded-3xl border flex items-center justify-center relative overflow-hidden ${cardBg}">
+            <span class="w-28 h-28 rounded-full border-2 border-teal-400/35 absolute anim-pulse-ring"></span>
+            <div class="w-16 h-16 rounded-2xl bg-teal-600 text-white shadow-lg shadow-teal-500/30 flex items-center justify-center relative z-10 anim-float">
+                <i data-lucide="shield-check" class="w-8 h-8"></i>
+            </div>
+            <div class="absolute bottom-4 right-5 w-8 h-8 rounded-full border flex items-center justify-center anim-float ${isDark ? 'bg-stone-900 border-teal-500/50 text-teal-300' : 'bg-white border-teal-300 text-teal-700 shadow-sm'}" style="animation-delay: 0.5s">
+                <i data-lucide="fingerprint" class="w-4 h-4"></i>
+            </div>
+            <div class="absolute top-4 left-5 flex gap-1">
+                <span class="w-2 h-2 rounded-full bg-teal-500 anim-twinkle"></span>
+                <span class="w-2 h-2 rounded-full bg-teal-500 anim-twinkle" style="animation-delay: 0.3s"></span>
+                <span class="w-2 h-2 rounded-full bg-teal-500 anim-twinkle" style="animation-delay: 0.6s"></span>
+                <span class="w-2 h-2 rounded-full bg-teal-500 anim-twinkle" style="animation-delay: 0.9s"></span>
+            </div>
+        </div>`;
+    }
     const demos = ['🚲', '🔑', '🎸', '⏰', '🍎'];
     return `
     <div class="w-40 h-40 mx-auto rounded-3xl border flex items-center justify-center p-4 ${cardBg}">
@@ -407,21 +463,29 @@ export const Render = {
             ? 'bg-amber-500'
             : slide.id === 'evening'
                 ? 'bg-indigo-500'
-                : slide.id === 'format'
+                : slide.id === 'format' || slide.id === 'backup'
                     ? 'bg-emerald-500'
-                    : 'bg-sky-500';
+                    : slide.id === 'dictation'
+                        ? 'bg-rose-500'
+                        : slide.id === 'lock'
+                            ? 'bg-teal-500'
+                            : 'bg-sky-500';
         const badgeTone = slide.id === 'morning'
             ? (state.isDarkMode ? 'bg-amber-900/35 text-amber-300' : 'bg-amber-100 text-amber-800')
             : slide.id === 'evening'
                 ? (state.isDarkMode ? 'bg-indigo-900/35 text-indigo-300' : 'bg-indigo-100 text-indigo-800')
-                : slide.id === 'format'
+                : slide.id === 'format' || slide.id === 'backup'
                     ? (state.isDarkMode ? 'bg-emerald-900/35 text-emerald-300' : 'bg-emerald-100 text-emerald-800')
-                    : (state.isDarkMode ? 'bg-sky-900/35 text-sky-300' : 'bg-sky-100 text-sky-800');
+                    : slide.id === 'dictation'
+                        ? (state.isDarkMode ? 'bg-rose-900/35 text-rose-300' : 'bg-rose-100 text-rose-800')
+                        : slide.id === 'lock'
+                            ? (state.isDarkMode ? 'bg-teal-900/35 text-teal-300' : 'bg-teal-100 text-teal-800')
+                            : (state.isDarkMode ? 'bg-sky-900/35 text-sky-300' : 'bg-sky-100 text-sky-800');
 
         return `
         <div class="flex-1 min-h-0 flex flex-col justify-between fade-in px-1.5 sm:px-3 py-1">
             <div class="shrink-0 space-y-2.5">
-                <div class="grid grid-cols-4 gap-1.5">
+                <div class="grid gap-1.5" style="grid-template-columns: repeat(${t.onboardingSlides.length}, minmax(0, 1fr))">
                     ${t.onboardingSlides.map((_, i) => {
                         const isDone = i < idx;
                         const isActive = i === idx;
@@ -460,6 +524,13 @@ export const Render = {
                     </span>
                     <h2 class="text-2xl sm:text-3xl font-bold font-serif mb-2 leading-tight break-words ${c.textMain}">${slide.title}</h2>
                     <p class="text-sm sm:text-base leading-relaxed break-words ${c.textSub}">${slide.desc}</p>
+                    ${slide.id === 'lock' ? `
+                        <button onclick="window.app.openLockModal()"
+                            class="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-bold transition-colors ${state.isDarkMode ? 'border-teal-700 bg-teal-950/40 text-teal-300 hover:bg-teal-900/40' : 'border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100'}">
+                            <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
+                            ${t.lockOnboardingCta}
+                        </button>
+                    ` : ''}
                 </div>
             </div>
 
@@ -516,22 +587,22 @@ export const Render = {
             <div class="space-y-2.5 my-auto py-2">
                 <div class="grid grid-cols-2 gap-2.5 sm:gap-3.5">
                     <button onclick="window.app.startSession('MORNING')"
-                        class="group border-2 p-3.5 sm:p-5 rounded-2xl text-left shadow-sm hover:shadow-md hover:border-amber-400 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[108px] sm:min-h-[124px] min-w-0 ${c.card}">
-                        <div class="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-500 mb-2">
+                        class="group border-2 p-3.5 sm:p-5 rounded-2xl text-center shadow-sm hover:shadow-md hover:border-amber-400 active:scale-[0.98] transition-all flex flex-col items-center justify-center min-h-[112px] sm:min-h-[128px] min-w-0 ${c.card}">
+                        <div class="w-10 h-10 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-500 mb-2">
                             <i data-lucide="sun" class="w-5 h-5"></i>
                         </div>
-                        <div class="min-w-0">
+                        <div class="min-w-0 w-full">
                             <div class="font-bold text-base sm:text-lg leading-tight break-words">${t.morningTitle}</div>
                             <p class="text-[11px] sm:text-xs mt-1 leading-snug break-words ${c.textSub}">${t.morningSub}</p>
                         </div>
                     </button>
 
                     <button onclick="window.app.startSession('EVENING')"
-                        class="group border-2 p-3.5 sm:p-5 rounded-2xl text-left shadow-sm hover:shadow-md hover:border-indigo-400 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[108px] sm:min-h-[124px] min-w-0 ${c.card}">
-                        <div class="w-9 h-9 rounded-xl flex items-center justify-center bg-indigo-500/15 text-indigo-500 mb-2">
+                        class="group border-2 p-3.5 sm:p-5 rounded-2xl text-center shadow-sm hover:shadow-md hover:border-indigo-400 active:scale-[0.98] transition-all flex flex-col items-center justify-center min-h-[112px] sm:min-h-[128px] min-w-0 ${c.card}">
+                        <div class="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-500/15 text-indigo-500 mb-2">
                             <i data-lucide="moon" class="w-5 h-5"></i>
                         </div>
-                        <div class="min-w-0">
+                        <div class="min-w-0 w-full">
                             <div class="font-bold text-base sm:text-lg leading-tight break-words">${t.eveningTitle}</div>
                             <p class="text-[11px] sm:text-xs mt-1 leading-snug break-words ${c.textSub}">${t.eveningSub}</p>
                         </div>
@@ -698,11 +769,11 @@ export const Render = {
                         <i data-lucide="${stepMeta.icon}" class="w-4 h-4 sm:w-5 sm:h-5 ${state.sessionMode === 'MORNING' ? 'text-amber-500' : 'text-indigo-500'}"></i>
                     </div>
                     <div class="min-w-0">
-                        <h2 class="text-lg sm:text-xl font-bold font-serif truncate leading-tight ${c.textMain}">${label}</h2>
+                        <h2 class="text-lg sm:text-xl font-bold font-serif leading-tight ${c.textMain}">${label}</h2>
                         ${anchor ? `
-                        <div class="text-[10px] font-semibold opacity-70 flex items-center gap-1 ${c.textSub}">
-                            <i data-lucide="${anchor.icon}" class="w-3 h-3 text-emerald-500"></i>
-                            <span class="truncate">${escapeHtml(anchor.label[state.language])}: ${escapeHtml(anchor.hint[state.language])}</span>
+                        <div class="text-[11px] font-medium opacity-75 flex items-start gap-1 mt-0.5 leading-snug ${c.textSub}">
+                            <i data-lucide="${anchor.icon}" class="w-3 h-3 text-emerald-500 shrink-0 mt-0.5"></i>
+                            <span class="break-words min-w-0">${escapeHtml(anchor.label[state.language])}: ${escapeHtml(anchor.hint[state.language])}</span>
                         </div>` : ''}
                     </div>
                 </div>

@@ -247,6 +247,59 @@ body.dark {
     animation-play-state: paused !important;
 }
 
+@keyframes pulseRing {
+    0% {
+        transform: scale(0.75);
+        opacity: 0.7;
+    }
+    100% {
+        transform: scale(1.25);
+        opacity: 0;
+    }
+}
+
+@keyframes docFloatLeft {
+    0%, 100% {
+        transform: translateY(3px) rotate(-5deg);
+    }
+    50% {
+        transform: translateY(-5px) rotate(-2deg);
+    }
+}
+
+@keyframes docFloatRight {
+    0%, 100% {
+        transform: translateY(-3px) rotate(5deg);
+    }
+    50% {
+        transform: translateY(5px) rotate(2deg);
+    }
+}
+
+.anim-pulse-ring {
+    animation: pulseRing 2.2s ease-out infinite;
+}
+
+.anim-doc-left {
+    animation: docFloatLeft 3s ease-in-out infinite;
+}
+
+.anim-doc-right {
+    animation: docFloatRight 3s ease-in-out infinite;
+}
+
+@keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-8px); }
+    40% { transform: translateX(8px); }
+    60% { transform: translateX(-5px); }
+    80% { transform: translateX(5px); }
+}
+
+.anim-shake {
+    animation: shake 0.35s ease-in-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .anim-float,
     .anim-sun,
@@ -256,6 +309,9 @@ body.dark {
     .anim-pen,
     .anim-line,
     .anim-memory-pop,
+    .anim-pulse-ring,
+    .anim-doc-left,
+    .anim-doc-right,
     .fade-in {
         animation: none !important;
     }

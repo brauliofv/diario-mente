@@ -8,6 +8,7 @@ import { DriveService } from './driveService.js';
 import { getText } from './i18n.js';
 import { enrichHistory, parseBackupContent, serializeJsonBackup, serializeMarkdownBackup } from './backup.js';
 import { VoiceService } from './voiceService.js';
+import { LockService } from './lockService.js';
 import {
     ACTIVATION_POOL,
     computeWeeklyStats,
@@ -48,10 +49,15 @@ class App {
         this.root = document.getElementById('app-root');
         this.toastRoot = document.getElementById('toast-container');
         this.modalRoot = document.getElementById('modal-root');
+        this.lockRoot = document.getElementById('lock-root');
         this.onboardingTimer = null;
         this.activeVoiceField = null;
         this.voiceInterimText = '';
         this.voiceModalOpen = false;
+        this.isLocked = LockService.isEnabled();
+        this.lockPinBuffer = '';
+        this.lockError = '';
+        this.lockBioSupported = false;
 
         store.subscribe(this.render.bind(this));
         store.init();
@@ -79,8 +85,27 @@ class App {
         window.addEventListener('online', () => this.render(store.state));
         window.addEventListener('offline', () => this.render(store.state));
 
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                if (LockService.isEnabled() && !this.isLocked) {
+                    LockService.markBackgrounded();
+                }
+            } else if (LockService.shouldRelockFromBackground()) {
+                this.lockNow();
+            }
+        });
+
+        LockService.isBiometricSupported().then((ok) => {
+            this.lockBioSupported = ok;
+            if (this.isLocked) this.renderLockScreen();
+        });
+
         this.render(store.state);
-        this.syncOnboardingAutoPlay(true);
+        if (this.isLocked) {
+            this.renderLockScreen();
+        } else {
+            this.syncOnboardingAutoPlay(true);
+        }
     }
 
     // ---------- Onboarding (7.5s story timer with pause/resume) ----------
@@ -104,7 +129,8 @@ class App {
         this.onboardingStartedAt = Date.now();
         this.onboardingTimer = setTimeout(() => {
             if (store.state.currentStep !== AppStep.ONBOARDING || store.state.onboardingPaused) return;
-            const nextIdx = (store.state.onboardingIndex + 1) % 4;
+            const total = getText(store.state.language).onboardingSlides.length;
+            const nextIdx = (store.state.onboardingIndex + 1) % total;
             store.setOnboardingIndex(nextIdx);
             this.syncOnboardingAutoPlay(true);
         }, this.onboardingRemainingMs);
@@ -473,7 +499,17 @@ class App {
             this.showToast(t.toastSyncOk, 'success');
         } catch (e) {
             console.error(e);
-            this.showToast(t.toastSyncErr, 'error');
+            const code = e?.code || e?.message || '';
+            if (code === 'SCRIPT_NOT_LOADED') {
+                this.showToast(t.toastDriveNotReady, 'warning');
+            } else if (code === 'popup_failed_to_open') {
+                this.showToast(t.toastDrivePopupBlocked, 'warning');
+            } else if (code === 'popup_closed') {
+                this.showToast(t.toastSyncErr, 'info');
+            } else {
+                const detail = e?.message && e.message !== 'popup_closed' ? ` (${e.message.slice(0, 60)})` : '';
+                this.showToast(`${t.toastSyncErr}${detail}`, 'error');
+            }
         } finally {
             store.setState({ isSyncing: false });
         }
@@ -833,6 +869,10 @@ class App {
                         <i data-lucide="mic" class="w-4 h-4 shrink-0 text-rose-500"></i>
                         <span class="min-w-0 break-words leading-snug">${t.menuVoice}</span>
                     </button>
+                    <button onclick="window.app.openLockModal()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
+                        <i data-lucide="shield-check" class="w-4 h-4 shrink-0 text-teal-500"></i>
+                        <span class="min-w-0 break-words leading-snug">${t.menuLock}</span>
+                    </button>
                     <button onclick="window.app.openWeeklyModal()" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left min-w-0 ${row}">
                         <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0 text-amber-500"></i>
                         <span class="min-w-0 break-words leading-snug">${t.weeklyBtn}</span>
@@ -1019,6 +1059,262 @@ class App {
             </div>
         </div>`;
         createIcons({ icons });
+    }
+
+    // ---------- Optional Local Privacy Lock (PIN + Biometric WebAuthn) ----------
+    lockNow() {
+        if (!LockService.isEnabled()) return;
+        this.stopOnboardingAutoPlay();
+        VoiceService.cancel();
+        this.closeModal();
+        this.isLocked = true;
+        this.lockPinBuffer = '';
+        this.lockError = '';
+        this.renderLockScreen();
+    }
+
+    unlockApp() {
+        this.isLocked = false;
+        this.lockPinBuffer = '';
+        this.lockError = '';
+        if (this.lockRoot) this.lockRoot.innerHTML = '';
+        this.syncOnboardingAutoPlay(true);
+    }
+
+    async lockPressDigit(digit) {
+        if (!this.isLocked || this.lockPinBuffer.length >= 4) return;
+        this.lockError = '';
+        this.lockPinBuffer += String(digit);
+        this.renderLockScreen();
+
+        if (this.lockPinBuffer.length === 4) {
+            const ok = await LockService.verifyPin(this.lockPinBuffer);
+            if (ok) {
+                this.unlockApp();
+            } else {
+                const t = getText(store.state.language);
+                this.lockPinBuffer = '';
+                this.lockError = t.lockWrongPin;
+                this.renderLockScreen(true);
+            }
+        }
+    }
+
+    lockBackspace() {
+        if (!this.lockPinBuffer.length) return;
+        this.lockPinBuffer = this.lockPinBuffer.slice(0, -1);
+        this.lockError = '';
+        this.renderLockScreen();
+    }
+
+    async lockTryBiometric() {
+        const t = getText(store.state.language);
+        try {
+            const ok = await LockService.verifyBiometric();
+            if (ok) this.unlockApp();
+        } catch {
+            this.lockError = t.lockBioError;
+            this.renderLockScreen();
+        }
+    }
+
+    renderLockScreen(shake = false) {
+        if (!this.lockRoot) return;
+        if (!this.isLocked) {
+            this.lockRoot.innerHTML = '';
+            return;
+        }
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const canBio = this.lockBioSupported && LockService.hasBiometric();
+        const bg = dark ? 'bg-stone-950 text-stone-100' : 'bg-[#E7E5E4] text-stone-800';
+        const keyCls = dark
+            ? 'bg-stone-900 border-stone-800 text-stone-100 hover:bg-stone-800 active:scale-95'
+            : 'bg-white border-stone-200 text-stone-800 hover:bg-stone-50 active:scale-95';
+
+        const dots = [0, 1, 2, 3].map((i) => {
+            const filled = i < this.lockPinBuffer.length;
+            return `<span class="w-3.5 h-3.5 rounded-full border-2 transition-all ${filled
+                ? 'bg-teal-500 border-teal-500 scale-110'
+                : (dark ? 'border-stone-600' : 'border-stone-400')}"></span>`;
+        }).join('');
+
+        this.lockRoot.innerHTML = `
+        <div class="fixed inset-0 z-[130] flex flex-col items-center justify-center px-6 py-8 select-none ${bg}">
+            <div class="w-14 h-14 rounded-2xl bg-teal-600 text-white shadow-lg flex items-center justify-center mb-4">
+                <i data-lucide="shield-check" class="w-7 h-7"></i>
+            </div>
+            <h2 class="text-2xl font-bold font-serif mb-1 text-center">${t.lockScreenTitle}</h2>
+            <p class="text-xs opacity-70 mb-6 text-center max-w-xs">${t.lockScreenSub}</p>
+
+            <div class="flex items-center gap-4 mb-2 ${shake ? 'anim-shake' : ''}">${dots}</div>
+            <p class="text-xs text-rose-500 font-semibold min-h-[18px] mb-5 text-center">${this._escapeInline(this.lockError)}</p>
+
+            <div class="grid grid-cols-3 gap-3 w-full max-w-[260px]">
+                ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => `
+                    <button type="button" onclick="window.app.lockPressDigit('${d}')"
+                        class="h-14 rounded-2xl border text-xl font-bold shadow-sm transition-all ${keyCls}">${d}</button>
+                `).join('')}
+                ${canBio ? `
+                    <button type="button" onclick="window.app.lockTryBiometric()" aria-label="${t.lockUseBio}"
+                        class="h-14 rounded-2xl border text-teal-500 flex items-center justify-center shadow-sm transition-all ${keyCls}">
+                        <i data-lucide="fingerprint" class="w-6 h-6"></i>
+                    </button>
+                ` : '<div></div>'}
+                <button type="button" onclick="window.app.lockPressDigit('0')"
+                    class="h-14 rounded-2xl border text-xl font-bold shadow-sm transition-all ${keyCls}">0</button>
+                <button type="button" onclick="window.app.lockBackspace()" aria-label="Backspace"
+                    class="h-14 rounded-2xl border flex items-center justify-center shadow-sm transition-all ${keyCls}">
+                    <i data-lucide="delete" class="w-5 h-5"></i>
+                </button>
+            </div>
+        </div>`;
+        createIcons({ icons });
+    }
+
+    async openLockModal() {
+        if (!this.modalRoot) return;
+        this.voiceModalOpen = false;
+        this.stopOnboardingAutoPlay();
+        this.lockBioSupported = await LockService.isBiometricSupported();
+        const dark = store.state.isDarkMode;
+        const panel = dark ? 'bg-stone-900 border-stone-800 text-stone-100' : 'bg-white border-stone-200 text-stone-800';
+
+        this.modalRoot.innerHTML = `
+        <div class="fixed inset-0 z-[110] bg-stone-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onclick="if(event.target===this) window.app.closeModal()">
+            <div id="lock-modal-body" class="w-full max-w-sm max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 fade-in ${panel}"></div>
+        </div>`;
+        this.renderLockModalBody();
+    }
+
+    renderLockModalBody() {
+        const body = document.getElementById('lock-modal-body');
+        if (!body) return;
+        const t = getText(store.state.language);
+        const dark = store.state.isDarkMode;
+        const enabled = LockService.isEnabled();
+        const hasBio = LockService.hasBiometric();
+        const card = dark ? 'bg-stone-950 border-stone-800' : 'bg-[#FAF9F6] border-stone-200';
+        const inputCls = dark
+            ? 'bg-stone-900 border-stone-700 text-stone-100 placeholder-stone-500'
+            : 'bg-white border-stone-300 text-stone-800 placeholder-stone-400';
+
+        body.innerHTML = `
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <h3 class="font-bold font-serif text-lg flex items-center gap-2 min-w-0">
+                    <i data-lucide="shield-check" class="w-4 h-4 shrink-0 text-teal-500"></i>
+                    <span class="truncate">${t.lockModalTitle}</span>
+                </h3>
+                <button onclick="window.app.closeModal()" aria-label="${t.menuClose}" class="p-1.5 rounded-full shrink-0 hover:bg-black/10">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <p class="text-xs opacity-75 leading-relaxed mb-4 break-words">${t.lockModalSub}</p>
+
+            <div class="rounded-2xl border p-3.5 space-y-2.5 mb-3 ${card}">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold">${t.lockPinLabel}</span>
+                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${enabled
+                        ? (dark ? 'bg-teal-900/40 text-teal-300' : 'bg-teal-100 text-teal-800')
+                        : (dark ? 'bg-stone-800 text-stone-400' : 'bg-stone-200 text-stone-600')}">
+                        ${enabled ? t.lockStatusOn : t.lockStatusOff}
+                    </span>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <input id="lock-pin-input" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]*"
+                        placeholder="${t.lockPinPlaceholder}"
+                        class="w-full px-3 py-2 rounded-xl border text-sm text-center tracking-[0.25em] font-mono outline-none focus:border-teal-500 ${inputCls}">
+                    <input id="lock-pin-confirm" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]*"
+                        placeholder="${t.lockPinConfirmPlaceholder}"
+                        class="w-full px-3 py-2 rounded-xl border text-sm text-center tracking-[0.25em] font-mono outline-none focus:border-teal-500 ${inputCls}">
+                </div>
+                <button onclick="window.app.saveNewPin()"
+                    class="w-full py-2.5 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-500 text-white shadow-sm">
+                    ${enabled ? t.lockChangePin : t.lockSavePin}
+                </button>
+            </div>
+
+            ${enabled ? `
+            <div class="rounded-2xl border p-3.5 space-y-2.5 mb-3 ${card}">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold flex items-center gap-1.5">
+                            <i data-lucide="fingerprint" class="w-4 h-4 text-teal-500 shrink-0"></i>
+                            <span>${t.lockBioTitle}</span>
+                        </div>
+                        <p class="text-[11px] opacity-70 leading-snug mt-0.5 break-words">${this.lockBioSupported ? t.lockBioDesc : t.lockBioUnsupported}</p>
+                    </div>
+                    ${hasBio ? `<span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${dark ? 'bg-emerald-900/40 text-emerald-300' : 'bg-emerald-100 text-emerald-800'}">${t.lockBioReady}</span>` : ''}
+                </div>
+                ${this.lockBioSupported ? `
+                    <button onclick="window.app.toggleBiometricLock()"
+                        class="w-full py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 ${hasBio
+                            ? (dark ? 'border-rose-900/60 text-rose-400 hover:bg-rose-950/30' : 'border-rose-200 text-rose-600 hover:bg-rose-50')
+                            : (dark ? 'border-teal-700 text-teal-300 hover:bg-teal-950/40' : 'border-teal-300 text-teal-800 hover:bg-teal-50')}">
+                        <i data-lucide="fingerprint" class="w-3.5 h-3.5"></i>
+                        ${hasBio ? t.lockBioRemove : t.lockBioEnable}
+                    </button>
+                ` : ''}
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+                <button onclick="window.app.lockNow()"
+                    class="py-2.5 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${dark ? 'border-stone-700 hover:bg-stone-800' : 'border-stone-300 hover:bg-stone-50'}">
+                    <i data-lucide="lock" class="w-3.5 h-3.5"></i>
+                    ${t.lockNowBtn}
+                </button>
+                <button onclick="window.app.disableAppLock()"
+                    class="py-2.5 px-3 rounded-xl border text-xs font-semibold text-rose-500 ${dark ? 'border-rose-900/60 hover:bg-rose-950/30' : 'border-rose-200 hover:bg-rose-50'}">
+                    ${t.lockDisableBtn}
+                </button>
+            </div>
+            ` : ''}
+        `;
+        createIcons({ icons });
+    }
+
+    async saveNewPin() {
+        const t = getText(store.state.language);
+        const pin = (document.getElementById('lock-pin-input')?.value || '').trim();
+        const confirm = (document.getElementById('lock-pin-confirm')?.value || '').trim();
+        if (!/^\d{4}$/.test(pin)) {
+            this.showToast(t.lockPinInvalid, 'warning');
+            return;
+        }
+        if (pin !== confirm) {
+            this.showToast(t.lockPinMismatch, 'warning');
+            return;
+        }
+        await LockService.setPin(pin);
+        this.showToast(t.lockPinSaved, 'success');
+        this.renderLockModalBody();
+    }
+
+    disableAppLock() {
+        const t = getText(store.state.language);
+        LockService.disable();
+        this.isLocked = false;
+        if (this.lockRoot) this.lockRoot.innerHTML = '';
+        this.showToast(t.lockPinDisabled, 'info');
+        this.renderLockModalBody();
+    }
+
+    async toggleBiometricLock() {
+        const t = getText(store.state.language);
+        if (LockService.hasBiometric()) {
+            LockService.removeBiometric();
+            this.showToast(t.lockBioRemoved, 'info');
+            this.renderLockModalBody();
+            return;
+        }
+        try {
+            await LockService.enrollBiometric();
+            this.showToast(t.lockBioEnabled, 'success');
+            this.renderLockModalBody();
+        } catch (err) {
+            console.warn('Biometric enroll error:', err);
+            this.showToast(t.lockBioError, 'warning');
+        }
     }
 
     render(state) {
