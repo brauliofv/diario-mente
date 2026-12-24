@@ -204,14 +204,29 @@ export const store = {
 
     applyThemeDOM() {
         const dark = this.state.isDarkMode;
-        document.documentElement.classList.toggle('dark', dark);
+        const bgHex = dark ? '#0c0a09' : '#E7E5E4';
+        const html = document.documentElement;
+        html.classList.toggle('dark', dark);
+        html.style.colorScheme = dark ? 'dark' : 'light';
+        html.style.backgroundColor = bgHex;
         document.body.classList.toggle('dark', dark);
         document.body.classList.toggle('bg-[#E7E5E4]', !dark);
         document.body.classList.toggle('bg-stone-950', dark);
         document.body.classList.toggle('text-stone-800', !dark);
         document.body.classList.toggle('text-stone-200', dark);
-        const meta = document.getElementById('meta-theme-color');
-        if (meta) meta.setAttribute('content', dark ? '#0c0a09' : '#E7E5E4');
+
+        const metaScheme = document.getElementById('meta-color-scheme');
+        if (metaScheme) metaScheme.setAttribute('content', dark ? 'dark' : 'light');
+
+        // Replace theme-color node so Android Chrome immediately refreshes top & bottom system bars
+        const oldMeta = document.getElementById('meta-theme-color');
+        if (oldMeta) {
+            const newMeta = document.createElement('meta');
+            newMeta.id = 'meta-theme-color';
+            newMeta.name = 'theme-color';
+            newMeta.content = bgHex;
+            oldMeta.replaceWith(newMeta);
+        }
     },
 
     toggleTheme() {

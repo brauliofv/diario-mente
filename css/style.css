@@ -3,6 +3,16 @@
 @tailwind utilities;
 
 /* Smooth base & theme transitions */
+html {
+    color-scheme: light;
+    background-color: #E7E5E4;
+}
+
+html.dark {
+    color-scheme: dark;
+    background-color: #0c0a09;
+}
+
 html,
 body {
     height: 100%;
