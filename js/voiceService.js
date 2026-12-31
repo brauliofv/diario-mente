@@ -1,188 +1,141 @@
 // js/voiceService.js
 // Hybrid Offline-First Voice Dictation Service:
-//  1. Native browser/OS SpeechRecognition (auto-detects local SODA pack; NEVER forces unsupported processLocally on Android)
-//  2. Opt-in downloadable local Whisper Base/Small q8 model with silence gate & normalization (100% offline in Web Worker)
+//  1. Telegram TinyASR (Apache 2.0, INT4 Zipformer + Silero VAD + TinyPar paragraph breaks) — primary recommended offline engine
+//  2. Native browser/OS SpeechRecognition (safe Android fallback — never forces unsupported processLocally)
 
-const ENGINE_KEY = 'neurolog_voice_engine'; // 'auto' | 'native' | 'whisper'
-const WHISPER_MODEL_KEY = 'neurolog_whisper_model_v2'; // 'small' | 'base'
-const WHISPER_READY_KEY = 'neurolog_whisper_ready_v2'; // stores downloaded model key ('small' | 'base') or ''
+const ENGINE_KEY = 'neurolog_voice_engine_v3'; // 'auto' | 'tinyasr' | 'native'
+const TINYASR_LANGS_KEY = 'neurolog_tinyasr_langs_v1'; // JSON array e.g. ["es","en"]
+const MODEL_CACHE_NAME = 'neurolog-tinyasr-v1';
+
+const TINYASR_CACHE_FILES = {
+    vad: 'https://neurolog.local/tinyasr/silero_vad.onnx.gz',
+    para: 'https://neurolog.local/tinyasr/tinypar.tpar.gz',
+    es: 'https://neurolog.local/tinyasr/en-es-it-pt.tzf.gz',
+    en: 'https://neurolog.local/tinyasr/en-ru-uk.tzf.gz'
+};
 
 const getSpeechRecognitionCtor = () =>
     (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)) || null;
 
-const pickSupportedMimeType = () => {
-    if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
-    const candidates = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg;codecs=opus'
-    ];
-    for (const mime of candidates) {
-        try {
-            if (MediaRecorder.isTypeSupported(mime)) return mime;
-        } catch {}
+// Inline AudioWorklet resampler from official TinyASR web demo:
+// Captures at device native rate and resamples to 16 kHz mono (40 ms / 640-sample chunks)
+const WORKLET_CODE = `
+class TinyAsrResampler extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.r = sampleRate / 16000;
+    this.t = 0;
+    this.p = 0;
+    this.q = 0;
+    this.o = [];
+  }
+  process(inputs) {
+    const c = inputs[0] && inputs[0][0];
+    if (!c) return true;
+    const r = this.r, n = c.length, x = new Float32Array(n);
+    for (let j = 0; j < n; j++) {
+      const a = j > 0 ? c[j - 1] : this.p;
+      const b = c[j];
+      const d = j + 1 < n ? c[j + 1] : c[j];
+      x[j] = r >= 2 ? (a + b + d) / 3 : b;
     }
-    return '';
-};
-
-// Downsample any decoded AudioBuffer to 16kHz mono Float32Array for Whisper
-const audioBufferTo16kMono = async (audioBuffer) => {
-    const targetRate = 16000;
-    const duration = audioBuffer.duration;
-    const frameCount = Math.max(1, Math.ceil(duration * targetRate));
-    const offlineCtx = new OfflineAudioContext(1, frameCount, targetRate);
-    const source = offlineCtx.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(offlineCtx.destination);
-    source.start(0);
-    const rendered = await offlineCtx.startRendering();
-    return new Float32Array(rendered.getChannelData(0));
-};
-
-/**
- * Pure PCM preprocessor for Whisper (exported for unit tests):
- *  - Rejects pure silence / hiss so Whisper cannot hallucinate on blank audio
- *  - Trims leading & trailing silence with ~150ms safety pad
- *  - Gently normalizes quiet mobile microphone input (max gain capped at 6x)
- */
-export const preprocessPcmForWhisper = (pcm16k) => {
-    if (!pcm16k || pcm16k.length < 3200) { // < 0.2s
-        return { empty: true, audio: null, rms: 0 };
+    let t = this.t;
+    while (t < n - 1) {
+      const k = Math.floor(t), f = t - k, a = k < 0 ? this.q : x[k];
+      this.o.push(a + (x[k + 1] - a) * f);
+      t += r;
     }
-
-    const FRAME = 320; // 20ms at 16kHz
-    const frameCount = Math.floor(pcm16k.length / FRAME);
-    if (frameCount === 0) return { empty: true, audio: null, rms: 0 };
-
-    let maxRms = 0;
-    let peak = 0;
-    const rmsArr = new Float32Array(frameCount);
-
-    for (let f = 0; f < frameCount; f++) {
-        let sumSq = 0;
-        const start = f * FRAME;
-        for (let i = 0; i < FRAME; i++) {
-            const v = pcm16k[start + i];
-            const av = Math.abs(v);
-            if (av > peak) peak = av;
-            sumSq += v * v;
-        }
-        const rms = Math.sqrt(sumSq / FRAME);
-        rmsArr[f] = rms;
-        if (rms > maxRms) maxRms = rms;
+    this.t = t - n;
+    this.p = c[n - 1];
+    this.q = x[n - 1];
+    if (this.o.length >= 640) {
+      const out = Float32Array.from(this.o);
+      this.o = [];
+      this.port.postMessage(out, [out.buffer]);
     }
-
-    // Silence threshold: skip if recording never rises clearly above noise floor
-    if (maxRms < 0.008 || peak < 0.02) {
-        return { empty: true, audio: null, rms: maxRms };
-    }
-
-    const activeThresh = Math.max(0.006, maxRms * 0.14);
-    let firstFrame = -1;
-    let lastFrame = -1;
-    let activeFrames = 0;
-
-    for (let f = 0; f < frameCount; f++) {
-        if (rmsArr[f] >= activeThresh) {
-            if (firstFrame === -1) firstFrame = f;
-            lastFrame = f;
-            activeFrames++;
-        }
-    }
-
-    // Need at least ~160ms of real speech energy
-    if (firstFrame === -1 || activeFrames < 8) {
-        return { empty: true, audio: null, rms: maxRms };
-    }
-
-    const PAD = 8 * FRAME; // ~160ms padding on each side
-    const trimStart = Math.max(0, firstFrame * FRAME - PAD);
-    const trimEnd = Math.min(pcm16k.length, (lastFrame + 1) * FRAME + PAD);
-    const trimmed = pcm16k.slice(trimStart, trimEnd);
-
-    // Gentle normalization for quiet phone microphones (capped at 6x gain)
-    let trimmedPeak = 0;
-    for (let i = 0; i < trimmed.length; i++) {
-        const av = Math.abs(trimmed[i]);
-        if (av > trimmedPeak) trimmedPeak = av;
-    }
-
-    const gain = trimmedPeak > 0.01 ? Math.min(6, 0.85 / trimmedPeak) : 1;
-    if (Math.abs(gain - 1) > 0.05) {
-        for (let i = 0; i < trimmed.length; i++) {
-            const scaled = trimmed[i] * gain;
-            trimmed[i] = scaled > 1 ? 1 : scaled < -1 ? -1 : scaled;
-        }
-    }
-
-    return { empty: false, audio: trimmed, rms: maxRms };
-};
+    return true;
+  }
+}
+registerProcessor("tinyasr-resampler", TinyAsrResampler);
+`;
 
 class VoiceServiceImpl {
     constructor() {
         this.enginePref = this._loadEnginePref();
-        this.whisperModel = this._loadWhisperModel();
-        this.downloadedModel = this._loadDownloadedModel();
-        this.whisperDownloaded = Boolean(this.downloadedModel);
-        this.whisperLoadedInMemory = false;
-        this.whisperDownloading = false;
-        this.whisperProgress = 0;
+        this.downloadedLangs = this._loadDownloadedLangs();
+        this.downloadingLang = null; // 'es' | 'en' | null
+        this.downloadProgress = 0;
 
-        // Cached native local-pack availability per BCP-47 tag (so start() stays synchronous for user gesture!)
         this._localNativeStatus = {};
         this._nativeLastFinal = '';
 
         this.worker = null;
         this.recognition = null;
-        this.mediaRecorder = null;
         this.mediaStream = null;
-        this.audioChunks = [];
+        this.audioCtx = null;
+        this.workletUrl = null;
         this.isRecording = false;
         this.isTranscribing = false;
         this.activeEngine = null;
         this.listeners = new Set();
-        this._pendingResolve = null;
-        this._pendingReject = null;
-        this._transcriptCb = null;
 
-        // Warm up local availability detection asynchronously without blocking UI
+        this._pendingLoadResolve = null;
+        this._pendingLoadReject = null;
+        this._pendingStopResolve = null;
+        this._streamCb = null;
+        this._micToken = 0;
+
         if (typeof window !== 'undefined') {
             this.probeLocalNative('es');
             this.probeLocalNative('en');
+            this._cleanupOldWhisperCache();
         }
     }
 
     _loadEnginePref() {
         try {
             const v = localStorage.getItem(ENGINE_KEY);
-            if (v === 'native' || v === 'whisper' || v === 'auto') return v;
+            if (v === 'auto' || v === 'tinyasr' || v === 'native') return v;
         } catch {}
         return 'auto';
     }
 
-    _loadWhisperModel() {
+    _loadDownloadedLangs() {
         try {
-            const v = localStorage.getItem(WHISPER_MODEL_KEY);
-            if (v === 'base' || v === 'small') return v;
+            const parsed = JSON.parse(localStorage.getItem(TINYASR_LANGS_KEY) || '[]');
+            if (Array.isArray(parsed)) {
+                return parsed.filter((l) => l === 'es' || l === 'en');
+            }
         } catch {}
-        return 'small';
+        return [];
     }
 
-    _loadDownloadedModel() {
+    _saveDownloadedLangs() {
         try {
-            const v = localStorage.getItem(WHISPER_READY_KEY);
-            if (v === 'base' || v === 'small') return v;
+            localStorage.setItem(TINYASR_LANGS_KEY, JSON.stringify(this.downloadedLangs));
         } catch {}
-        return '';
     }
 
-    _setDownloadedModel(modelKey) {
-        const clean = modelKey === 'base' || modelKey === 'small' ? modelKey : '';
-        this.downloadedModel = clean;
-        this.whisperDownloaded = Boolean(clean);
+    _markLangDownloaded(langKey) {
+        if ((langKey === 'es' || langKey === 'en') && !this.downloadedLangs.includes(langKey)) {
+            this.downloadedLangs = [...this.downloadedLangs, langKey];
+            this._saveDownloadedLangs();
+        }
+    }
+
+    async _cleanupOldWhisperCache() {
         try {
-            localStorage.setItem(WHISPER_READY_KEY, clean);
+            localStorage.removeItem('neurolog_whisper_downloaded');
+            localStorage.removeItem('neurolog_whisper_ready_v2');
+            localStorage.removeItem('neurolog_whisper_model_v2');
+            if (typeof caches !== 'undefined') {
+                const keys = await caches.keys();
+                await Promise.all(
+                    keys
+                        .filter((k) => k.toLowerCase().includes('transformers'))
+                        .map((k) => caches.delete(k))
+                );
+            }
         } catch {}
     }
 
@@ -219,30 +172,31 @@ class VoiceServiceImpl {
             typeof navigator !== 'undefined' &&
             navigator.mediaDevices &&
             navigator.mediaDevices.getUserMedia &&
-            typeof MediaRecorder !== 'undefined'
+            (typeof AudioContext !== 'undefined' || typeof webkitAudioContext !== 'undefined')
         );
+    }
+
+    isLangDownloaded(langKey) {
+        const key = langKey === 'en' ? 'en' : 'es';
+        return this.downloadedLangs.includes(key);
     }
 
     getStatus() {
         return {
             enginePref: this.enginePref,
-            whisperModel: this.whisperModel,
-            downloadedModel: this.downloadedModel,
+            downloadedLangs: [...this.downloadedLangs],
+            downloadingLang: this.downloadingLang,
+            downloadProgress: this.downloadProgress,
             hasNative: this.hasNativeSupport(),
             hasMic: this.hasMicSupport(),
-            whisperDownloaded: this.whisperDownloaded,
-            whisperLoadedInMemory: this.whisperLoadedInMemory,
-            whisperDownloading: this.whisperDownloading,
-            whisperProgress: this.whisperProgress,
             isRecording: this.isRecording,
             isTranscribing: this.isTranscribing,
-            activeEngine: this.activeEngine,
-            localNativeStatus: { ...this._localNativeStatus }
+            activeEngine: this.activeEngine
         };
     }
 
     setEnginePref(pref) {
-        if (pref === 'auto' || pref === 'native' || pref === 'whisper') {
+        if (pref === 'auto' || pref === 'tinyasr' || pref === 'native') {
             this.enginePref = pref;
             try {
                 localStorage.setItem(ENGINE_KEY, pref);
@@ -251,130 +205,121 @@ class VoiceServiceImpl {
         }
     }
 
-    setWhisperModel(modelKey) {
-        if (modelKey !== 'base' && modelKey !== 'small') return;
-        this.whisperModel = modelKey;
-        try {
-            localStorage.setItem(WHISPER_MODEL_KEY, modelKey);
-        } catch {}
-        this.emit();
-    }
-
     _ensureWorker() {
         if (this.worker) return this.worker;
-        this.worker = new Worker(new URL('./whisperWorker.js', import.meta.url), { type: 'module' });
+        this.worker = new Worker(new URL('./tinyasrWorker.js', import.meta.url), { type: 'module' });
         this.worker.addEventListener('message', (event) => {
             const msg = event.data || {};
             if (msg.type === 'download_progress') {
-                this.whisperProgress = msg.percent || 0;
+                this.downloadProgress = msg.percent || 0;
                 this.emit();
             } else if (msg.type === 'ready') {
-                this.whisperDownloading = false;
-                this.whisperLoadedInMemory = true;
-                this.whisperProgress = 100;
-                this._setDownloadedModel(msg.modelKey || this.whisperModel);
+                this.downloadingLang = null;
+                this.downloadProgress = 100;
+                this._markLangDownloaded(msg.langKey);
                 this.emit();
                 if (this._pendingLoadResolve) {
                     this._pendingLoadResolve(true);
                     this._pendingLoadResolve = null;
                     this._pendingLoadReject = null;
                 }
-            } else if (msg.type === 'transcribing') {
-                this.isTranscribing = true;
-                this.emit();
-            } else if (msg.type === 'result') {
+            } else if (msg.type === 'events') {
+                this._streamCb?.(msg.committed || '', msg.interim || '', Boolean(msg.isFinal));
+            } else if (msg.type === 'stopped') {
                 this.isTranscribing = false;
-                this.whisperLoadedInMemory = true;
                 this.emit();
-                if (this._pendingResolve) {
-                    this._pendingResolve(msg.text || '');
-                    this._pendingResolve = null;
-                    this._pendingReject = null;
+                if (this._pendingStopResolve) {
+                    this._pendingStopResolve(msg.text || '');
+                    this._pendingStopResolve = null;
                 }
             } else if (msg.type === 'error') {
-                this.whisperDownloading = false;
+                this.downloadingLang = null;
                 this.isTranscribing = false;
                 this.emit();
-                const err = new Error(msg.message || 'VOICE_ERROR');
+                const err = new Error(msg.message || 'TINYASR_ERROR');
+                const hadPendingLoad = Boolean(this._pendingLoadReject);
                 if (this._pendingLoadReject) {
                     this._pendingLoadReject(err);
                     this._pendingLoadResolve = null;
                     this._pendingLoadReject = null;
                 }
-                if (this._pendingReject) {
-                    this._pendingReject(err);
-                    this._pendingResolve = null;
-                    this._pendingReject = null;
+                if (this._pendingStopResolve) {
+                    this._pendingStopResolve('');
+                    this._pendingStopResolve = null;
+                }
+                if (!hadPendingLoad) {
+                    this._errorCb?.('TINYASR_ERROR', msg.message);
                 }
             }
         });
         return this.worker;
     }
 
-    async downloadWhisperModel(modelKey = this.whisperModel) {
-        if (this.whisperDownloading) return false;
-        const chosen = modelKey === 'base' ? 'base' : 'small';
-        this.setWhisperModel(chosen);
-        this.whisperDownloading = true;
-        this.whisperProgress = 1;
+    async downloadModel(langKey) {
+        const key = langKey === 'en' ? 'en' : 'es';
+        if (this.downloadingLang) return false;
+        this.downloadingLang = key;
+        this.downloadProgress = 1;
         this.emit();
 
         return new Promise((resolve, reject) => {
             this._pendingLoadResolve = resolve;
             this._pendingLoadReject = reject;
             const worker = this._ensureWorker();
-            worker.postMessage({ type: 'load', modelKey: chosen });
+            worker.postMessage({ type: 'load', langKey: key });
         });
     }
 
-    async deleteWhisperModel() {
+    async deleteModel(langKey) {
+        const key = langKey === 'en' ? 'en' : 'es';
+        this.downloadedLangs = this.downloadedLangs.filter((l) => l !== key);
+        this._saveDownloadedLangs();
+
         if (this.worker) {
             this.worker.terminate();
             this.worker = null;
         }
-        this.whisperLoadedInMemory = false;
-        this.whisperDownloading = false;
-        this.whisperProgress = 0;
-        this._setDownloadedModel('');
 
         try {
             if (typeof caches !== 'undefined') {
-                const keys = await caches.keys();
-                await Promise.all(
-                    keys
-                        .filter((k) => k.toLowerCase().includes('transformers'))
-                        .map((k) => caches.delete(k))
-                );
+                const cache = await caches.open(MODEL_CACHE_NAME);
+                await cache.delete(TINYASR_CACHE_FILES[key]);
+                if (this.downloadedLangs.length === 0) {
+                    await cache.delete(TINYASR_CACHE_FILES.vad);
+                    await cache.delete(TINYASR_CACHE_FILES.para);
+                    await caches.delete(MODEL_CACHE_NAME);
+                }
             }
-        } catch {
-            // Ignore cache cleanup errors
-        }
+        } catch {}
+
         this.emit();
     }
 
-    chooseEngine() {
-        if (this.enginePref === 'whisper') {
-            return this.whisperDownloaded && this.hasMicSupport() ? 'whisper' : 'need_whisper';
+    chooseEngine(lang = 'es') {
+        const key = lang === 'en' ? 'en' : 'es';
+        const hasLang = this.isLangDownloaded(key) && this.hasMicSupport();
+
+        if (this.enginePref === 'tinyasr') {
+            return hasLang ? 'tinyasr' : 'need_tinyasr';
         }
         if (this.enginePref === 'native') {
             return this.hasNativeSupport() ? 'native' : 'unsupported';
         }
-        // Auto mode: native when online (fast & accurate on Android/Desktop), local Whisper when offline
-        if (!navigator.onLine && this.whisperDownloaded && this.hasMicSupport()) {
-            return 'whisper';
-        }
+        // Auto: TinyASR is the PRIMARY recommended offline engine whenever the language pack is ready
+        if (hasLang) return 'tinyasr';
+        if (this.hasNativeSupport() && navigator.onLine) return 'native';
+        if (this.hasMicSupport()) return 'need_tinyasr';
         if (this.hasNativeSupport()) return 'native';
-        if (this.whisperDownloaded && this.hasMicSupport()) return 'whisper';
-        if (this.hasMicSupport()) return 'need_whisper';
         return 'unsupported';
     }
 
-    async start({ lang, onTranscript, onError }) {
+    async start({ lang, onTranscript, onStreamUpdate, onError }) {
         if (this.isRecording || this.isTranscribing) return false;
-        const chosen = this.chooseEngine();
+        const langKey = lang === 'en' ? 'en' : 'es';
+        const chosen = this.chooseEngine(langKey);
 
-        if (chosen === 'need_whisper') {
-            onError?.('NEED_WHISPER_DOWNLOAD');
+        if (chosen === 'need_tinyasr') {
+            onError?.('NEED_TINYASR_DOWNLOAD');
             return false;
         }
         if (chosen === 'unsupported') {
@@ -382,15 +327,98 @@ class VoiceServiceImpl {
             return false;
         }
 
-        this._transcriptCb = onTranscript;
+        this._errorCb = onError;
+        this._streamCb = onStreamUpdate;
 
-        if (chosen === 'whisper') {
-            return this._startWhisperRecording({ lang, onTranscript, onError });
+        if (chosen === 'tinyasr') {
+            return this._startTinyAsrRecording({ langKey, onError });
         }
 
-        const bcp47 = lang === 'en' ? 'en-US' : 'es-ES';
+        const bcp47 = langKey === 'en' ? 'en-US' : 'es-ES';
         const tryLocal = this._localNativeStatus[bcp47] === 'available';
-        return this._startNativeRecognition({ lang, onTranscript, onError, forceLocal: tryLocal, didFallback: false });
+        return this._startNativeRecognition({ lang: langKey, onTranscript, onError, forceLocal: tryLocal, didFallback: false });
+    }
+
+    async _openMicWorklet(raw, onChunk) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: raw
+                ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+                : true
+        });
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AudioCtx();
+        if (!this.workletUrl) {
+            this.workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'text/javascript' }));
+        }
+        await ctx.audioWorklet.addModule(this.workletUrl);
+        const src = ctx.createMediaStreamSource(stream);
+        const node = new AudioWorkletNode(ctx, 'tinyasr-resampler');
+        node.port.onmessage = (ev) => onChunk(ev.data);
+        src.connect(node);
+        if (ctx.state === 'suspended') await ctx.resume();
+        return { stream, ctx };
+    }
+
+    async _startTinyAsrRecording({ langKey, onError }) {
+        const token = ++this._micToken;
+        try {
+            const worker = this._ensureWorker();
+            let raw = true;
+            let heard = 0;
+            let peak = 0;
+
+            const onChunk = (x) => {
+                if (this._micToken !== token || !this.isRecording) return;
+                for (let i = 0; i < x.length; i++) {
+                    const av = Math.abs(x[i]);
+                    if (av > peak) peak = av;
+                }
+                heard += x.length;
+
+                // Some Android devices deliver zeros with raw mic constraints — retry smoothly with browser processing
+                if (raw && heard >= 2 * 16000 && peak < 0.001) {
+                    raw = false;
+                    heard = 0;
+                    this._releaseMic();
+                    this._openMicWorklet(false, onChunk)
+                        .then(({ stream, ctx }) => {
+                            if (this._micToken === token && this.isRecording) {
+                                this.mediaStream = stream;
+                                this.audioCtx = ctx;
+                            } else {
+                                stream.getTracks().forEach((t) => t.stop());
+                                ctx.close().catch(() => {});
+                            }
+                        })
+                        .catch((err) => onError?.('AUDIO_CAPTURE', err?.message || ''));
+                }
+
+                worker.postMessage({ type: 'audio', x }, [x.buffer]);
+            };
+
+            const { stream, ctx } = await this._openMicWorklet(true, onChunk);
+            if (this._micToken !== token) {
+                stream.getTracks().forEach((t) => t.stop());
+                ctx.close().catch(() => {});
+                return false;
+            }
+
+            this.mediaStream = stream;
+            this.audioCtx = ctx;
+            this.activeEngine = 'tinyasr';
+            this.isRecording = true;
+            worker.postMessage({ type: 'start', langKey });
+            this.emit();
+            return true;
+        } catch (err) {
+            this._releaseMic();
+            if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+                onError?.('MIC_DENIED');
+            } else {
+                onError?.('AUDIO_CAPTURE', err?.message || '');
+            }
+            return false;
+        }
     }
 
     _startNativeRecognition({ lang, onTranscript, onError, forceLocal = false, didFallback = false }) {
@@ -408,13 +436,8 @@ class VoiceServiceImpl {
             rec.maxAlternatives = 1;
             this._nativeLastFinal = '';
 
-            // ONLY set processLocally when verified available (Android Chrome breaks if forced true!)
             if (forceLocal && 'processLocally' in rec) {
-                try {
-                    rec.processLocally = true;
-                } catch {
-                    forceLocal = false;
-                }
+                try { rec.processLocally = true; } catch { forceLocal = false; }
             }
 
             let retriedWithoutLocal = false;
@@ -427,7 +450,6 @@ class VoiceServiceImpl {
                     const chunk = (res[0]?.transcript || '').trim();
                     if (!chunk) continue;
                     if (res.isFinal) {
-                        // Guard against Android Chrome occasionally re-emitting the exact same final segment
                         if (chunk !== this._nativeLastFinal) {
                             finalText = finalText ? `${finalText} ${chunk}` : chunk;
                             this._nativeLastFinal = chunk;
@@ -442,10 +464,8 @@ class VoiceServiceImpl {
 
             rec.onerror = (event) => {
                 const code = event?.error || 'unknown';
-                console.warn('SpeechRecognition error:', code, { forceLocal, didFallback });
                 if (code === 'aborted') return;
 
-                // If on-device processLocally failed on this device, retry seamlessly with standard native engine
                 if (
                     forceLocal &&
                     !didFallback &&
@@ -464,19 +484,12 @@ class VoiceServiceImpl {
                 this.recognition = null;
                 this.emit();
 
-                if (code === 'not-allowed' || code === 'service-not-allowed') {
-                    onError?.('MIC_DENIED');
-                } else if (code === 'audio-capture') {
-                    onError?.('AUDIO_CAPTURE');
-                } else if (code === 'language-not-supported') {
-                    onError?.('LANG_UNSUPPORTED');
-                } else if (code === 'network') {
-                    onError?.('OFFLINE_NATIVE_UNAVAILABLE');
-                } else if (code === 'no-speech') {
-                    onError?.('NO_SPEECH');
-                } else {
-                    onError?.('NATIVE_ERROR', code);
-                }
+                if (code === 'not-allowed' || code === 'service-not-allowed') onError?.('MIC_DENIED');
+                else if (code === 'audio-capture') onError?.('AUDIO_CAPTURE');
+                else if (code === 'language-not-supported') onError?.('LANG_UNSUPPORTED');
+                else if (code === 'network') onError?.('OFFLINE_NATIVE_UNAVAILABLE');
+                else if (code === 'no-speech') onError?.('NO_SPEECH');
+                else onError?.('NATIVE_ERROR', code);
             };
 
             rec.onend = () => {
@@ -496,7 +509,6 @@ class VoiceServiceImpl {
             this.emit();
             return true;
         } catch (err) {
-            console.warn('SpeechRecognition start exception:', err);
             if (forceLocal && !didFallback) {
                 return this._startNativeRecognition({ lang, onTranscript, onError, forceLocal: false, didFallback: true });
             }
@@ -505,103 +517,14 @@ class VoiceServiceImpl {
         }
     }
 
-    async _startWhisperRecording({ lang, onTranscript, onError }) {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true
-                }
-            });
-            this.mediaStream = stream;
-            this.audioChunks = [];
-            this._whisperLang = lang;
-
-            const mimeType = pickSupportedMimeType();
-            const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-            this.mediaRecorder = recorder;
-
-            recorder.addEventListener('dataavailable', (e) => {
-                if (e.data && e.data.size > 0) this.audioChunks.push(e.data);
-            });
-
-            recorder.addEventListener('stop', async () => {
-                const chunks = this.audioChunks;
-                this.audioChunks = [];
-                this._releaseStream();
-
-                if (chunks.length === 0) {
-                    this.isTranscribing = false;
-                    this.emit();
-                    return;
-                }
-
-                try {
-                    this.isTranscribing = true;
-                    this.emit();
-
-                    const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
-                    const arrayBuf = await blob.arrayBuffer();
-                    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-                    const ctx = new AudioCtx();
-                    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-                    await ctx.close();
-
-                    const rawPcm16k = await audioBufferTo16kMono(decoded);
-                    const prep = preprocessPcmForWhisper(rawPcm16k);
-                    if (prep.empty || !prep.audio) {
-                        this.isTranscribing = false;
-                        this.emit();
-                        onError?.('SILENCE_ONLY');
-                        return;
-                    }
-
-                    const worker = this._ensureWorker();
-                    const modelKey = this.downloadedModel || this.whisperModel;
-
-                    const text = await new Promise((resolve, reject) => {
-                        this._pendingResolve = resolve;
-                        this._pendingReject = reject;
-                        worker.postMessage(
-                            { type: 'transcribe', audio: prep.audio, lang: this._whisperLang, modelKey },
-                            [prep.audio.buffer]
-                        );
-                    });
-
-                    if (text && text.trim()) {
-                        onTranscript?.(text.trim(), true);
-                    } else {
-                        onError?.('NO_SPEECH');
-                    }
-                } catch (err) {
-                    console.warn('Whisper transcribe error:', err);
-                    this.isTranscribing = false;
-                    this.emit();
-                    onError?.('WHISPER_ERROR', err?.message || '');
-                }
-            });
-
-            recorder.start(250);
-            this.activeEngine = 'whisper';
-            this.isRecording = true;
-            this.emit();
-            return true;
-        } catch (err) {
-            this._releaseStream();
-            if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
-                onError?.('MIC_DENIED');
-            } else {
-                onError?.('AUDIO_CAPTURE', err?.message || '');
-            }
-            return false;
-        }
-    }
-
-    _releaseStream() {
+    _releaseMic() {
         if (this.mediaStream) {
             this.mediaStream.getTracks().forEach((t) => t.stop());
             this.mediaStream = null;
+        }
+        if (this.audioCtx) {
+            this.audioCtx.close().catch(() => {});
+            this.audioCtx = null;
         }
     }
 
@@ -615,36 +538,35 @@ class VoiceServiceImpl {
             return;
         }
 
-        if (this.activeEngine === 'whisper' && this.mediaRecorder) {
+        if (this.activeEngine === 'tinyasr') {
+            this._micToken++;
             this.isRecording = false;
+            this.isTranscribing = true;
             this.activeEngine = null;
-            try {
-                if (this.mediaRecorder.state !== 'inactive') {
-                    this.mediaRecorder.stop();
-                } else {
-                    this._releaseStream();
-                }
-            } catch {
-                this._releaseStream();
-            }
-            this.mediaRecorder = null;
+            this._releaseMic();
             this.emit();
+            if (this.worker) {
+                this._pendingStopResolve = () => {};
+                this.worker.postMessage({ type: 'stop' });
+            } else {
+                this.isTranscribing = false;
+                this.emit();
+            }
         }
     }
 
     cancel() {
+        this._micToken++;
         if (this.recognition) {
             try { this.recognition.abort(); } catch {}
             this.recognition = null;
         }
-        if (this.mediaRecorder) {
-            this.audioChunks = [];
-            try {
-                if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
-            } catch {}
-            this.mediaRecorder = null;
+        if (this.worker && this.activeEngine === 'tinyasr') {
+            this.worker.postMessage({ type: 'cancel' });
         }
-        this._releaseStream();
+        this._releaseMic();
+        this._errorCb = null;
+        this._streamCb = null;
         this.isRecording = false;
         this.isTranscribing = false;
         this.activeEngine = null;

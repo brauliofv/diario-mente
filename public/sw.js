@@ -1,4 +1,4 @@
-const CACHE_NAME = 'neurolog-v6';
+const CACHE_NAME = 'neurolog-v7';
 const PRECACHE_ASSETS = [
   '/',
   '/manifest.json',

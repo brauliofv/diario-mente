@@ -52,6 +52,7 @@ class App {
         this.lockRoot = document.getElementById('lock-root');
         this.onboardingTimer = null;
         this.activeVoiceField = null;
+        this.voiceBaseText = '';
         this.voiceInterimText = '';
         this.voiceModalOpen = false;
         this.isLocked = LockService.isEnabled();
@@ -360,6 +361,7 @@ class App {
 
     nextStep() {
         VoiceService.cancel();
+        this.voiceBaseText = '';
         this.voiceInterimText = '';
         store.state.isPaused = false;
         const activeSteps = store.getActiveSteps();
@@ -586,6 +588,7 @@ class App {
         if (VoiceService.isTranscribing) return;
 
         this.activeVoiceField = fieldName;
+        this.voiceBaseText = (store.state.currentEntry[fieldName] || '').trimEnd();
         this.voiceInterimText = '';
 
         await VoiceService.start({
@@ -596,6 +599,7 @@ class App {
                     const prev = (store.state.currentEntry[fieldName] || '').trimEnd();
                     const updated = prev ? `${prev} ${text}` : text;
                     store.state.currentEntry[fieldName] = updated;
+                    this.voiceBaseText = updated;
                     this.voiceInterimText = '';
                     const textarea = document.getElementById('step-textarea');
                     if (textarea) {
@@ -605,6 +609,25 @@ class App {
                 } else {
                     this.voiceInterimText = text;
                 }
+                this.syncVoiceUI(VoiceService.getStatus());
+            },
+            onStreamUpdate: (committed, interim, isFinal) => {
+                const base = this.voiceBaseText || '';
+                const cleanCommit = committed || '';
+                let updated = base;
+                if (cleanCommit) {
+                    if (!base) updated = cleanCommit;
+                    else if (base.endsWith('\n') || cleanCommit.startsWith('\n')) updated = `${base}${cleanCommit}`;
+                    else updated = `${base} ${cleanCommit}`;
+                }
+                store.state.currentEntry[fieldName] = updated;
+                const textarea = document.getElementById('step-textarea');
+                if (textarea && textarea.value !== updated) {
+                    textarea.value = updated;
+                    textarea.scrollTop = textarea.scrollHeight;
+                }
+                this.voiceInterimText = isFinal ? '' : (interim || '');
+                if (isFinal) this.voiceBaseText = updated.trimEnd();
                 this.syncVoiceUI(VoiceService.getStatus());
             },
             onError: (code, detail) => {
@@ -617,9 +640,11 @@ class App {
                 else if (code === 'OFFLINE_NATIVE_UNAVAILABLE') {
                     this.showToast(t.voiceToastOfflineNative, 'warning');
                     this.openVoiceModal();
-                } else if (code === 'NEED_WHISPER_DOWNLOAD') {
-                    this.showToast(t.voiceToastNeedWhisper, 'warning');
+                } else if (code === 'NEED_TINYASR_DOWNLOAD') {
+                    this.showToast(t.voiceToastNeedTinyAsr, 'warning');
                     this.openVoiceModal();
+                } else if (code === 'TINYASR_ERROR') {
+                    this.showToast(detail ? `${t.voiceToastTinyAsrError} (${detail.slice(0, 60)})` : t.voiceToastTinyAsrError, 'error');
                 } else if (code === 'UNSUPPORTED') this.showToast(t.voiceToastUnsupported, 'warning');
                 else if (code === 'NO_SPEECH') this.showToast(t.voiceToastNoSpeech, 'info');
                 else this.showToast(detail ? `${t.voiceToastError} (${detail})` : t.voiceToastError, 'error');
@@ -683,25 +708,23 @@ class App {
         VoiceService.setEnginePref(pref);
     }
 
-    setWhisperModel(modelKey) {
-        VoiceService.setWhisperModel(modelKey);
-    }
-
-    async downloadLocalVoiceModel() {
+    async downloadTinyAsrModel(langKey) {
         const t = getText(store.state.language);
+        const label = langKey === 'en' ? 'English' : 'Español';
         try {
-            await VoiceService.downloadWhisperModel(VoiceService.whisperModel);
-            this.showToast(t.voiceToastDownloaded, 'success');
+            await VoiceService.downloadModel(langKey);
+            this.showToast(t.voiceToastDownloaded(label), 'success');
         } catch (err) {
             console.error(err);
             this.showToast(t.voiceToastDownloadErr, 'error');
         }
     }
 
-    async deleteLocalVoiceModel() {
+    async deleteTinyAsrModel(langKey) {
         const t = getText(store.state.language);
-        await VoiceService.deleteWhisperModel();
-        this.showToast(t.voiceToastDeleted, 'info');
+        const label = langKey === 'en' ? 'English' : 'Español';
+        await VoiceService.deleteModel(langKey);
+        this.showToast(t.voiceToastDeleted(label), 'info');
     }
 
     // ---------- In-App Toasts & Modals ----------
@@ -914,10 +937,54 @@ class App {
         const optionCls = (active) => active
             ? (dark ? 'border-sky-500 bg-sky-900/30 text-sky-200' : 'border-sky-500 bg-sky-50 text-sky-900')
             : (dark ? 'border-stone-800 hover:bg-stone-800/70 text-stone-300' : 'border-stone-200 hover:bg-stone-50 text-stone-700');
-        const selectedReady = Boolean(status.downloadedModel && status.downloadedModel === status.whisperModel);
-        const badgeCls = selectedReady
-            ? (dark ? 'bg-emerald-900/40 text-emerald-300' : 'bg-emerald-100 text-emerald-800')
-            : (dark ? 'bg-stone-800 text-stone-400' : 'bg-stone-200 text-stone-600');
+        const downloaded = Array.isArray(status.downloadedLangs) ? status.downloadedLangs : [];
+        const busy = Boolean(status.downloadingLang);
+
+        const langCards = [
+            ['es', t.voiceLangEsLabel, t.voiceLangEsHint],
+            ['en', t.voiceLangEnLabel, t.voiceLangEnHint]
+        ].map(([langKey, label, hint]) => {
+            const installed = downloaded.includes(langKey);
+            const isDownloading = status.downloadingLang === langKey;
+            const badgeCls = installed
+                ? (dark ? 'bg-emerald-900/40 text-emerald-300' : 'bg-emerald-100 text-emerald-800')
+                : (dark ? 'bg-stone-800 text-stone-400' : 'bg-stone-200 text-stone-600');
+            const borderCls = installed
+                ? (dark ? 'border-emerald-800/80 bg-emerald-950/20' : 'border-emerald-300 bg-emerald-50/50')
+                : (dark ? 'border-stone-800 bg-stone-900/60' : 'border-stone-200 bg-white');
+
+            return `
+                <div class="rounded-xl border p-3 space-y-2 ${borderCls}">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-xs font-bold break-words">${label}</div>
+                            <div class="text-[11px] opacity-70 leading-snug mt-0.5 break-words">${hint}</div>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeCls}">
+                            ${installed ? t.voiceModelReady : t.voiceModelNotDownloaded}
+                        </span>
+                    </div>
+                    ${isDownloading ? `
+                        <div class="space-y-1">
+                            <div class="text-[11px] font-semibold text-emerald-500">${t.voiceModelDownloading(status.downloadProgress || 0)}</div>
+                            <div class="h-2 rounded-full overflow-hidden ${dark ? 'bg-stone-800' : 'bg-stone-200'}">
+                                <div class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: ${status.downloadProgress || 0}%"></div>
+                            </div>
+                        </div>
+                    ` : installed ? `
+                        <button onclick="window.app.deleteTinyAsrModel('${langKey}')" ${busy ? 'disabled' : ''}
+                            class="w-full py-2 px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 text-rose-500 disabled:opacity-50 ${dark ? 'border-rose-900/60 hover:bg-rose-950/40' : 'border-rose-200 hover:bg-rose-50'}">
+                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> ${t.voiceModelDeleteBtn}
+                        </button>
+                    ` : `
+                        <button onclick="window.app.downloadTinyAsrModel('${langKey}')" ${busy ? 'disabled' : ''}
+                            class="w-full py-2 px-3 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-50">
+                            <i data-lucide="download" class="w-3.5 h-3.5"></i> ${t.voiceModelDownloadBtn}
+                        </button>
+                    `}
+                </div>
+            `;
+        }).join('');
 
         body.innerHTML = `
             <div class="flex items-center justify-between gap-2 mb-2">
@@ -936,8 +1003,8 @@ class App {
                 <div class="space-y-1.5">
                     ${[
                         ['auto', t.voiceEngineAuto],
-                        ['native', t.voiceEngineNative],
-                        ['whisper', t.voiceEngineWhisper]
+                        ['tinyasr', t.voiceEngineTinyAsr],
+                        ['native', t.voiceEngineNative]
                     ].map(([val, label]) => `
                         <button onclick="window.app.setVoiceEngine('${val}')"
                             class="w-full px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${optionCls(status.enginePref === val)}">
@@ -949,57 +1016,16 @@ class App {
             </div>
 
             <div class="rounded-2xl border p-3.5 space-y-2.5 ${card}">
-                <div class="flex items-start justify-between gap-2">
-                    <div class="min-w-0">
-                        <div class="text-xs font-bold break-words">${t.voiceModelTitle}</div>
-                        <p class="text-[11px] opacity-70 leading-snug mt-0.5 break-words">${t.voiceModelDesc}</p>
-                    </div>
-                    <span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeCls}">
-                        ${selectedReady ? t.voiceModelReady : t.voiceModelNotDownloaded}
-                    </span>
+                <div class="min-w-0">
+                    <div class="text-xs font-bold break-words">${t.voiceModelTitle}</div>
+                    <p class="text-[11px] opacity-70 leading-snug mt-0.5 break-words">${t.voiceModelDesc}</p>
+                    <p class="text-[11px] font-medium leading-snug mt-1.5 flex items-start gap-1.5 ${dark ? 'text-emerald-300/90' : 'text-emerald-700'}">
+                        <i data-lucide="sparkles" class="w-3.5 h-3.5 shrink-0 mt-0.5"></i>
+                        <span class="break-words">${t.voicePackIncluded}</span>
+                    </p>
                 </div>
 
-                <div class="space-y-1.5">
-                    ${[
-                        ['small', t.voiceModelSmallLabel, t.voiceModelSmallHint],
-                        ['base', t.voiceModelBaseLabel, t.voiceModelBaseHint]
-                    ].map(([key, label, hint]) => {
-                        const selected = status.whisperModel === key;
-                        const installed = status.downloadedModel === key;
-                        return `
-                        <button onclick="window.app.setWhisperModel('${key}')" ${status.whisperDownloading ? 'disabled' : ''}
-                            class="w-full px-3 py-2 rounded-xl border text-left transition-colors ${selected
-                                ? (dark ? 'border-emerald-500 bg-emerald-900/25 text-emerald-100' : 'border-emerald-500 bg-emerald-50 text-emerald-950')
-                                : (dark ? 'border-stone-800 hover:bg-stone-800/60 text-stone-300' : 'border-stone-200 hover:bg-stone-50 text-stone-700')}">
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="text-xs font-bold">${label}</span>
-                                ${installed ? `<span class="text-[10px] font-bold text-emerald-500">${t.voiceModelReady}</span>` : (selected ? '<i data-lucide="check" class="w-3.5 h-3.5 text-emerald-500"></i>' : '')}
-                            </div>
-                            <div class="text-[11px] opacity-70 leading-snug mt-0.5">${hint}</div>
-                        </button>`;
-                    }).join('')}
-                </div>
-
-                ${status.whisperDownloading ? `
-                    <div class="space-y-1.5">
-                        <div class="flex justify-between text-[11px] font-semibold">
-                            <span>${t.voiceModelDownloading(status.whisperProgress)}</span>
-                        </div>
-                        <div class="h-2 rounded-full overflow-hidden ${dark ? 'bg-stone-800' : 'bg-stone-200'}">
-                            <div class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: ${status.whisperProgress}%"></div>
-                        </div>
-                    </div>
-                ` : status.downloadedModel === status.whisperModel ? `
-                    <button onclick="window.app.deleteLocalVoiceModel()"
-                        class="w-full py-2.5 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 text-rose-500 ${dark ? 'border-rose-900/60 hover:bg-rose-950/40' : 'border-rose-200 hover:bg-rose-50'}">
-                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> ${t.voiceModelDeleteBtn}
-                    </button>
-                ` : `
-                    <button onclick="window.app.downloadLocalVoiceModel()"
-                        class="w-full py-2.5 px-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm inline-flex items-center justify-center gap-1.5">
-                        <i data-lucide="download" class="w-3.5 h-3.5"></i> ${t.voiceModelDownloadBtn}
-                    </button>
-                `}
+                <div class="space-y-2">${langCards}</div>
             </div>
         `;
         createIcons({ icons });
