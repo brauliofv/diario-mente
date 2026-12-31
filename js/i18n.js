@@ -26,7 +26,7 @@ export const UI_TEXT = {
                 id: 'morning',
                 badge: 'Matutina',
                 title: 'Activa tu memoria al despertar',
-                desc: 'Reconstruye el día de ayer en orden. El esfuerzo diferido fortalece el hipocampo y despierta tu atención.'
+                desc: 'Reconstruye el día de ayer en orden para entrenar tu memoria y despertar tu atención.'
             },
             {
                 id: 'evening',
@@ -50,19 +50,19 @@ export const UI_TEXT = {
                 id: 'dictation',
                 badge: 'Dictado por voz',
                 title: 'Dicta tus recuerdos sin escribir',
-                desc: 'Usa el dictado nativo o descarga TinyASR (español o inglés) para dictar 100% sin internet y separar párrafos largos automáticamente.'
+                desc: 'Usa el dictado nativo o descarga un idioma para dictar sin internet y separar párrafos.'
             },
             {
                 id: 'backup',
                 badge: 'Respaldo dual',
                 title: 'Conserva tu diario en JSON y MD',
-                desc: 'Desde Opciones exporta en JSON (respaldo técnico para reimportar) o Markdown (.md, legible en cualquier lugar).'
+                desc: 'Exporta un respaldo técnico (.json) para restaurar o tu diario legible (.md).'
             },
             {
                 id: 'lock',
                 badge: 'Privacidad',
                 title: 'Protege tu diario con PIN o huella',
-                desc: 'Opcional y 100% local. Si quieres mantener tus recuerdos privados, activa el bloqueo en Opciones o desde aquí.'
+                desc: 'Opcional y en tu dispositivo. Mantén tus recuerdos privados con PIN o huella.'
             }
         ],
         // Welcome
@@ -81,13 +81,12 @@ export const UI_TEXT = {
         formatLabel: '¿Dónde quieres escribir?',
         formatApp: 'En la App',
         formatPaper: 'En Papel',
-        formatSameHint: 'Las mismas preguntas y retos en ambos modos.',
         viewJournal: 'Ver Diario',
         // Menu
         menuTitle: 'Opciones',
         menuDrive: 'Sincronizar con Drive',
         menuExport: 'Respaldo técnico (JSON)',
-        menuExportMd: 'Diario legible (Markdown)',
+        menuExportMd: 'Exportar diario (.md)',
         menuImport: 'Cargar respaldo (JSON / MD)',
         menuVoice: 'Dictado offline y modelo local',
         menuLock: 'Bloqueo con PIN / huella',
@@ -130,32 +129,32 @@ export const UI_TEXT = {
         voiceListening: 'Escuchando...',
         voiceTranscribing: 'Transcribiendo en local...',
         voiceModalTitle: 'Dictado offline',
-        voiceModalSub: 'TinyASR (Apache 2.0) es el motor offline principal y recomendado. También conservas el dictado nativo de tu dispositivo.',
+        voiceModalSub: 'Dicta offline en tu dispositivo o usa el dictado nativo.',
         voiceEngineLabel: 'Motor de transcripción',
-        voiceEngineAuto: 'Automático (TinyASR local / nativo online)',
-        voiceEngineTinyAsr: 'TinyASR local (recomendado, 100% offline)',
+        voiceEngineAuto: 'Automático (offline / online)',
+        voiceEngineTinyAsr: 'Local offline (recomendado)',
         voiceEngineNative: 'Nativo del dispositivo',
-        voiceModelTitle: 'Paquetes TinyASR (ES / EN)',
-        voiceModelDesc: 'Elige español, inglés o ambos. Se guardan en tu navegador y funcionan sin internet.',
-        voicePackIncluded: 'Incluye Silero VAD (detección de voz) y TinyPar (separación de párrafos largos).',
+        voiceModelTitle: 'Paquetes de voz offline',
+        voiceModelDesc: 'Elige español, inglés o ambos. Se guardan en tu dispositivo.',
+        voicePackIncluded: 'Detecta pausas y separa párrafos automáticamente.',
         voiceLangEsLabel: 'Español (~35 MB)',
-        voiceLangEsHint: 'en-es-it-pt.tzf.gz · Precisión local en español.',
+        voiceLangEsHint: 'Precisión local en español.',
         voiceLangEnLabel: 'English (~36 MB)',
-        voiceLangEnHint: 'en-ru-uk.tzf.gz · Precisión local en inglés.',
+        voiceLangEnHint: 'Precisión local en inglés.',
         voiceModelReady: 'Listo offline',
         voiceModelNotDownloaded: 'No descargado',
         voiceModelDownloading: (pct) => `Descargando paquete... ${pct}%`,
         voiceModelDownloadBtn: 'Descargar',
         voiceModelDeleteBtn: 'Borrar',
-        voiceToastDownloaded: (langLabel) => `TinyASR (${langLabel}) listo para dictar offline.`,
-        voiceToastDeleted: (langLabel) => `Paquete TinyASR (${langLabel}) eliminado del dispositivo.`,
-        voiceToastDownloadErr: 'No se pudo descargar el paquete de TinyASR. Verifica tu conexión.',
+        voiceToastDownloaded: (langLabel) => `Voz offline (${langLabel}) lista.`,
+        voiceToastDeleted: (langLabel) => `Paquete (${langLabel}) eliminado.`,
+        voiceToastDownloadErr: 'No se pudo descargar el paquete de voz. Verifica tu conexión.',
         voiceToastMicDenied: 'Permiso de micrófono denegado.',
         voiceToastAudioCapture: 'No se pudo acceder al micrófono. Revisa si otra app lo está usando.',
         voiceToastLangUnsupported: 'Este idioma no está soportado por el motor nativo del dispositivo.',
-        voiceToastOfflineNative: 'Sin internet: el dictado nativo no está disponible. Descarga TinyASR en Opciones.',
-        voiceToastNeedTinyAsr: 'Descarga primero el idioma en Opciones → Dictado offline (TinyASR).',
-        voiceToastTinyAsrError: 'No se pudo iniciar la transcripción con TinyASR.',
+        voiceToastOfflineNative: 'Sin internet: descarga un paquete de voz en Opciones.',
+        voiceToastNeedTinyAsr: 'Descarga primero el paquete de voz en Opciones.',
+        voiceToastTinyAsrError: 'No se pudo iniciar el dictado offline.',
         voiceToastUnsupported: 'Este navegador no soporta dictado por voz.',
         voiceToastNoSpeech: 'No se detectó voz clara. Habla un poco más cerca del micrófono.',
         voiceToastSilence: 'Solo se detectó silencio o ruido bajo. Intenta hablar más claro.',
@@ -192,7 +191,6 @@ export const UI_TEXT = {
         scoreLabel: (s) => `Puntuación: ${s}/5`,
         tipHeading: 'Consejo para tu próxima sesión',
         homeBtn: 'Inicio',
-        paperSavedNote: 'Tu sesión en papel quedó registrada en el calendario.',
         // History
         journalTitle: 'Diario',
         allEntries: 'Todas las entradas',
@@ -214,8 +212,8 @@ export const UI_TEXT = {
         },
         // Feedback
         scoreLabel: (s, max = 5) => `Puntuación: ${s}/${max}`,
-        feedbackTemplate: (score, tipTitle, tipDesc, max = 5) =>
-            `Puntuación: ${score}/${max}. Próximo enfoque: ${tipTitle} — ${tipDesc}`,
+        feedbackTemplate: (_score, tipTitle, tipDesc) =>
+            `Próximo enfoque: ${tipTitle} — ${tipDesc}`,
         feedbackPerfect: '¡Excelente retención!',
         feedbackGood: 'Buen enfoque de memoria.',
         feedbackRetry: 'Hoy costó un poco más; el descanso y la constancia ayudan.',
@@ -278,7 +276,7 @@ export const UI_TEXT = {
         donateBody: 'Mantener este proyecto vivo y gratuito requiere tiempo y café.',
         donateSub: 'Tu donativo ayuda a seguir mejorando esta y otras herramientas.',
         donateCta: 'Invítame un Café',
-        donateFoot: 'A través de Ko-fi (Seguro y Rápido)',
+        donateFoot: 'A través de Ko-fi',
         // Toasts
         toastOffline: 'Sin conexión a internet.',
         toastSyncOk: 'Sincronización completada.',
@@ -316,7 +314,7 @@ export const UI_TEXT = {
                 id: 'morning',
                 badge: 'Morning',
                 title: 'Wake up your memory',
-                desc: 'Reconstruct yesterday in order. Delayed recall strengthens the hippocampus and sharpens focus.'
+                desc: 'Reconstruct yesterday in order to train your memory and sharpen your focus.'
             },
             {
                 id: 'evening',
@@ -340,19 +338,19 @@ export const UI_TEXT = {
                 id: 'dictation',
                 badge: 'Voice Dictation',
                 title: 'Dictate your memories hands-free',
-                desc: 'Use native dictation or download TinyASR (Spanish or English) for 100% offline dictation with automatic paragraph breaks.'
+                desc: 'Use native speech or download a language pack to dictate offline with automatic paragraphs.'
             },
             {
                 id: 'backup',
                 badge: 'Dual Backup',
                 title: 'Save your journal as JSON & MD',
-                desc: 'From Options export as JSON (technical backup for re-importing) or Markdown (.md, human-readable anywhere).'
+                desc: 'Export a technical backup (.json) to restore or your readable journal (.md).'
             },
             {
                 id: 'lock',
                 badge: 'Privacy',
                 title: 'Lock your journal with PIN or fingerprint',
-                desc: 'Optional and 100% local. Keep your memories private anytime from Options or right here.'
+                desc: 'Optional and on your device. Keep your memories private with a PIN or fingerprint.'
             }
         ],
         // Welcome
@@ -371,13 +369,12 @@ export const UI_TEXT = {
         formatLabel: 'Where do you want to write?',
         formatApp: 'In the App',
         formatPaper: 'On Paper',
-        formatSameHint: 'Same questions and challenges in both modes.',
         viewJournal: 'View Journal',
         // Menu
         menuTitle: 'Options',
         menuDrive: 'Sync with Google Drive',
         menuExport: 'Technical backup (JSON)',
-        menuExportMd: 'Readable journal (Markdown)',
+        menuExportMd: 'Export journal (.md)',
         menuImport: 'Load backup (JSON / MD)',
         menuVoice: 'Offline dictation & local model',
         menuLock: 'PIN / fingerprint lock',
@@ -420,32 +417,32 @@ export const UI_TEXT = {
         voiceListening: 'Listening...',
         voiceTranscribing: 'Transcribing locally...',
         voiceModalTitle: 'Offline Dictation',
-        voiceModalSub: 'TinyASR (Apache 2.0) is the primary recommended offline engine. Device native dictation remains available too.',
+        voiceModalSub: 'Dictate offline on your device or use native speech.',
         voiceEngineLabel: 'Transcription engine',
-        voiceEngineAuto: 'Auto (local TinyASR / native online)',
-        voiceEngineTinyAsr: 'Local TinyASR (recommended, 100% offline)',
+        voiceEngineAuto: 'Auto (offline / online)',
+        voiceEngineTinyAsr: 'Local offline (recommended)',
         voiceEngineNative: 'Device native speech',
-        voiceModelTitle: 'TinyASR Packs (ES / EN)',
-        voiceModelDesc: 'Choose Spanish, English, or both. Cached in your browser for offline use.',
-        voicePackIncluded: 'Includes Silero VAD (voice detection) and TinyPar (automatic paragraph breaks).',
+        voiceModelTitle: 'Offline voice packs',
+        voiceModelDesc: 'Choose Spanish, English, or both. Saved on your device.',
+        voicePackIncluded: 'Detects pauses and splits paragraphs automatically.',
         voiceLangEsLabel: 'Español (~35 MB)',
-        voiceLangEsHint: 'en-es-it-pt.tzf.gz · Local Spanish accuracy.',
+        voiceLangEsHint: 'Local Spanish accuracy.',
         voiceLangEnLabel: 'English (~36 MB)',
-        voiceLangEnHint: 'en-ru-uk.tzf.gz · Local English accuracy.',
+        voiceLangEnHint: 'Local English accuracy.',
         voiceModelReady: 'Ready offline',
         voiceModelNotDownloaded: 'Not downloaded',
         voiceModelDownloading: (pct) => `Downloading pack... ${pct}%`,
         voiceModelDownloadBtn: 'Download',
         voiceModelDeleteBtn: 'Delete',
-        voiceToastDownloaded: (langLabel) => `TinyASR (${langLabel}) ready for offline dictation.`,
-        voiceToastDeleted: (langLabel) => `TinyASR (${langLabel}) removed from device.`,
-        voiceToastDownloadErr: 'Could not download the TinyASR pack. Check your connection.',
+        voiceToastDownloaded: (langLabel) => `Offline voice (${langLabel}) ready.`,
+        voiceToastDeleted: (langLabel) => `Voice pack (${langLabel}) deleted.`,
+        voiceToastDownloadErr: 'Could not download the voice pack. Check your connection.',
         voiceToastMicDenied: 'Microphone permission denied.',
         voiceToastAudioCapture: 'Could not access the microphone. Check if another app is using it.',
         voiceToastLangUnsupported: 'This language is not supported by the device speech engine.',
-        voiceToastOfflineNative: 'Offline: native dictation is unavailable. Download TinyASR in Options.',
-        voiceToastNeedTinyAsr: 'Download this language first in Options → Offline dictation (TinyASR).',
-        voiceToastTinyAsrError: 'Could not start TinyASR transcription.',
+        voiceToastOfflineNative: 'Offline: download a voice pack in Options.',
+        voiceToastNeedTinyAsr: 'Download the voice pack first in Options.',
+        voiceToastTinyAsrError: 'Could not start offline dictation.',
         voiceToastUnsupported: 'This browser does not support voice dictation.',
         voiceToastNoSpeech: 'No clear speech detected. Try speaking closer to the microphone.',
         voiceToastSilence: 'Only silence or low noise was detected. Please try again.',
@@ -482,7 +479,6 @@ export const UI_TEXT = {
         scoreLabel: (s) => `Score: ${s}/5`,
         tipHeading: 'Tip for your next session',
         homeBtn: 'Home',
-        paperSavedNote: 'Your paper session has been logged in your calendar.',
         // History
         journalTitle: 'Journal',
         allEntries: 'All entries',
@@ -504,8 +500,8 @@ export const UI_TEXT = {
         },
         // Feedback
         scoreLabel: (s, max = 5) => `Score: ${s}/${max}`,
-        feedbackTemplate: (score, tipTitle, tipDesc, max = 5) =>
-            `Score: ${score}/${max}. Next focus: ${tipTitle} — ${tipDesc}`,
+        feedbackTemplate: (_score, tipTitle, tipDesc) =>
+            `Next focus: ${tipTitle} — ${tipDesc}`,
         feedbackPerfect: 'Excellent retention!',
         feedbackGood: 'Solid memory focus.',
         feedbackRetry: 'A bit tougher today — rest and consistency make the difference.',
@@ -568,7 +564,7 @@ export const UI_TEXT = {
         donateBody: 'Keeping this project alive and free takes time and coffee.',
         donateSub: 'Your support helps keep improving this and other tools.',
         donateCta: 'Buy me a Coffee',
-        donateFoot: 'Via Ko-fi (Fast & Secure)',
+        donateFoot: 'Via Ko-fi',
         // Toasts
         toastOffline: 'No internet connection.',
         toastSyncOk: 'Sync complete.',

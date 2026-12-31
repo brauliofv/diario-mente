@@ -626,7 +626,6 @@ export const Render = {
                             <span class="truncate">${t.formatPaper}</span>
                         </button>
                     </div>
-                    <p class="text-[11px] text-center mt-1.5 leading-snug break-words ${c.textMuted}">${t.formatSameHint}</p>
                 </div>
 
                 ${hasCapsule ? `
@@ -1120,8 +1119,6 @@ export const Render = {
                         </button>
                     </div>
                 </div>` : ''}
-
-                ${isPaper ? `<p class="text-[11px] opacity-75 ${c.textSub}">${t.paperSavedNote}</p>` : ''}
             </div>
 
             <div class="shrink-0 flex gap-2.5 pt-3">

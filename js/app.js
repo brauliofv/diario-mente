@@ -509,8 +509,7 @@ class App {
             } else if (code === 'popup_closed') {
                 this.showToast(t.toastSyncErr, 'info');
             } else {
-                const detail = e?.message && e.message !== 'popup_closed' ? ` (${e.message.slice(0, 60)})` : '';
-                this.showToast(`${t.toastSyncErr}${detail}`, 'error');
+                this.showToast(t.toastSyncErr, 'error');
             }
         } finally {
             store.setState({ isSyncing: false });
@@ -631,6 +630,7 @@ class App {
                 this.syncVoiceUI(VoiceService.getStatus());
             },
             onError: (code, detail) => {
+                if (detail) console.error('Voice error:', code, detail);
                 this.voiceInterimText = '';
                 this.syncVoiceUI(VoiceService.getStatus());
                 if (code === 'MIC_DENIED') this.showToast(t.voiceToastMicDenied, 'error');
@@ -644,10 +644,10 @@ class App {
                     this.showToast(t.voiceToastNeedTinyAsr, 'warning');
                     this.openVoiceModal();
                 } else if (code === 'TINYASR_ERROR') {
-                    this.showToast(detail ? `${t.voiceToastTinyAsrError} (${detail.slice(0, 60)})` : t.voiceToastTinyAsrError, 'error');
+                    this.showToast(t.voiceToastTinyAsrError, 'error');
                 } else if (code === 'UNSUPPORTED') this.showToast(t.voiceToastUnsupported, 'warning');
                 else if (code === 'NO_SPEECH') this.showToast(t.voiceToastNoSpeech, 'info');
-                else this.showToast(detail ? `${t.voiceToastError} (${detail})` : t.voiceToastError, 'error');
+                else this.showToast(t.voiceToastError, 'error');
             }
         });
     }

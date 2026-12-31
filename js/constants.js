@@ -127,8 +127,8 @@ export const TIPS_DB = {
         {
             title: { es: 'Reconstrucción Inversa', en: 'Reverse Replay' },
             desc: {
-                es: 'Al acostarte, rebobina mentalmente los últimos 30 minutos hacia atrás. Romper el orden habitual despierta el hipocampo.',
-                en: 'In bed, mentally rewind your last 30 minutes backwards. Breaking routine order actively engages the hippocampus.'
+                es: 'Al acostarte, rebobina mentalmente los últimos 30 minutos hacia atrás para activar tu memoria.',
+                en: 'In bed, mentally rewind your last 30 minutes backwards to engage your memory.'
             }
         },
         {
@@ -157,8 +157,8 @@ export const TIPS_DB = {
         {
             title: { es: 'Una Respiración Antes', en: 'One Breath First' },
             desc: {
-                es: 'Si la mente va rápido, haz una exhalación larga antes de mirar los objetos. Bajar la prisa mejora la codificación.',
-                en: 'When your mind races, take one long exhale before scanning the objects. Slowing down sharpens encoding.'
+                es: 'Si la mente va rápido, haz una exhalación larga antes de mirar los objetos. Bajar la prisa te ayuda a recordarlos.',
+                en: 'When your mind races, take one long exhale before scanning the objects. Slowing down helps you remember them.'
             }
         },
         {
